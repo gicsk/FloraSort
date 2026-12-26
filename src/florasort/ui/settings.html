@@ -1,0 +1,605 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置 · FloraSort</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .card { scroll-margin-top: 70px; }
+  .save-row { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 8px; }
+  .save-row .unsaved { color: var(--warn); font-size: 12.5px; margin-right: 4px; }
+  #hfEndpoints { min-height: 56px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; }
+  .notices h3 { margin: 14px 0 4px; }
+  .notices p { margin: 3px 0; font-size: 13px; }
+  .notices .cite { color: var(--muted); font-size: 12.5px; word-break: break-word; }
+  .pn-mark { font-weight: 700; font-size: 15px; }
+  table.weights td.num { width: 90px; }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="page-head"><h1>设置</h1><span class="lead">改动按区块分别保存。</span></div>
+  <nav class="toc">
+    <a href="#keys">API key</a><a href="#identify">识别</a><a href="#bioclip">本地模型</a><a href="#llm">LLM 复核</a><a href="#grouping">分组</a>
+    <a href="#network">网络</a><a href="#fusion">融合权重</a><a href="#data">数据与诊断</a><a href="#about">关于与第三方声明</a>
+  </nav>
+  <div id="loadErr"></div>
+
+  <section class="card" id="keys">
+    <h2>API key</h2>
+    <p class="hint" style="margin-top:0">key 加密保存在本机，只有当前 Windows 用户能解密；保存后只显示最后 4 位。LLM 的 key 在 <a href="#llm">LLM 复核</a> 里填。</p>
+    <h3>Pl@ntNet</h3>
+    <p class="hint">在 <a href="https://my.plantnet.org/" target="_blank" rel="noopener noreferrer">my.plantnet.org</a> 免费注册后获得，每天 500 次，北京时间 08:00 重置。每人限一个免费账号，科研、教育用途可以申请更高额度。照片上传前会去掉 GPS 等 EXIF 信息。</p>
+    <div id="pnKey"></div>
+    <h3>百度植物识别</h3>
+    <p class="hint">可选。填好后默认参与每组的识别，Pl@ntNet 额度不够时由它顶上。每组默认发 2 张照片给百度，发送前会去掉 GPS 等 EXIF 信息。</p>
+    <p class="hint">百度智能云账号先做实名认证，再进<a href="https://console.bce.baidu.com/ai-engine/imagerecognition/overview/index" target="_blank" rel="noopener noreferrer">图像识别控制台</a>（免费次数自动发放），创建应用时勾选“植物识别”，就能看到 API Key 和 Secret Key。
+      个人账号共送 10,000 次，不是每天，失败的也算；用完后要自己开通付费，约 0.003 元/次。<span id="bdUsed"></span></p>
+    <div id="bdKey"></div>
+    <h3>BotAI <span class="badge warn">实验性</span></h3>
+    <p class="hint">可选。在 BotAI（植物+ 平台，<a href="https://ai.plantplus.cn/" target="_blank" rel="noopener noreferrer">ai.plantplus.cn</a>，需先申请）登录后获得，用于 Bot.CLIP 照片识别（每天 100 次）和 TaxonClean（补中文名、核对异名）。用 Bot.CLIP 时，照片会去掉 GPS 等 EXIF 后发给它。</p>
+    <div id="baKey"></div>
+  </section>
+
+  <section class="card" id="identify">
+    <h2>识别</h2>
+    <div class="field"><label for="project">默认 Pl@ntNet 范围</label>
+      <div class="ctl"><select id="project"></select>
+        <span class="hint">野外调查选中国更准（只给中国有分布的种）；外来栽培、园林植物选全球。</span></div></div>
+    <div class="field"><label for="nbResults">每组候选数</label>
+      <div class="ctl"><input type="number" id="nbResults" min="1" max="20" step="1"><span class="hint">向 Pl@ntNet 要的候选个数（1–20）。</span></div></div>
+    <div class="field"><label for="lang">Pl@ntNet 语言</label>
+      <div class="ctl"><select id="lang"><option value="zh">中文（zh）</option><option value="en">英文（en）</option></select>
+        <span class="hint">影响 Pl@ntNet 返回的俗名；不支持时自动改用英文。</span></div></div>
+    <div class="field"><span class="label">百度植物识别</span>
+      <div class="ctl"><label class="check"><input type="checkbox" id="baiduOn"> 新建批次时默认使用（需要先填两个 key）</label>
+        <div class="row"><span class="hint">每组发</span><input type="number" id="baiduPhotos" min="1" max="5" step="1" aria-label="百度每组张数"><span class="hint">张（1–5），每张算 1 次</span></div>
+        <details class="hint-more"><summary>能准多少？</summary><p>455 组盲测里，加上百度后首选正确率从 73% 提高到 76%；没有本地模型时从 45% 提高到 62%。发 2 张和发全部照片差不多准。</p></details></div></div>
+    <div class="field"><span class="label">Bot.CLIP 默认档 <span class="badge warn">实验性</span></span>
+      <div class="ctl"><div class="seg">
+          <label><input type="radio" name="clipMode" value="off">关闭</label>
+          <label><input type="radio" name="clipMode" value="fallback">替补（推荐）</label>
+          <label><input type="radio" name="clipMode" value="uncertain">只查中、低置信组</label>
+          <label><input type="radio" name="clipMode" value="all">全部组</label></div>
+        <span class="hint">替补：只查 Pl@ntNet 和百度都没有结果的中、低置信组。和 Pl@ntNet 一起用几乎不会更准。它参与的组标“未校准”，置信度只作参考。</span></div></div>
+    <div class="field"><label for="clipPhotos">Bot.CLIP 每组张数</label>
+      <div class="ctl"><input type="number" id="clipPhotos" min="1" max="5" step="1"><span class="hint">每组发前几张（1–5），每张算 1 次额度。</span></div></div>
+    <div class="field"><span class="label">中文名补全</span>
+      <div class="ctl">
+        <label class="check"><input type="checkbox" id="taxonclean"> 有 BotAI key 时用 TaxonClean 补中文名</label>
+        <label class="check"><input type="checkbox" id="inatZh"> 用 iNaturalist 补中文名（兜底，每秒 1 次）</label>
+        <label class="check"><input type="checkbox" id="gbifOnline"> 本地 WCVP 查不到的学名，在线查 GBIF</label>
+        <label class="check"><input type="checkbox" id="simplifyCn"> 把在线来源给的繁体中文名转成简体（Pl@ntNet 常给台湾用名；名录和图库里你自己写的名字不变）</label>
+        <div class="row"><span class="hint">每个批次最多远程查</span><input type="number" id="cnBudget" min="0" step="10"><span class="hint">个名字</span></div>
+      </div></div>
+    <div class="field"><label for="defaultChecklist">默认名录</label>
+      <div class="ctl"><select id="defaultChecklist"></select><span class="hint">新建批次时自动选上。<a href="/checklists.html">管理名录</a></span></div></div>
+    <div class="field"><label for="folderPattern">物种文件夹命名</label>
+      <div class="ctl"><input type="text" id="folderPattern" class="wide" spellcheck="false">
+        <span class="hint">审核后照片移进的子文件夹名。{accepted} = 现行学名，{cn} = 中文名；默认“{accepted} {cn}”，例如“Ficus simplicissima 粗叶榕”。</span></div></div>
+    <div class="save-row"><button type="button" class="primary" data-save="identify">保存</button></div>
+  </section>
+
+  <section class="card" id="bioclip">
+    <h2>本地模型（BioCLIP）</h2>
+    <div class="field"><span class="label">启用</span>
+      <div class="ctl"><label class="check"><input type="checkbox" id="bcEnabled"> 使用本地模型（装好模型后新建批次默认开启）</label>
+        <span class="hint">运行环境和模型在 <a href="/models.html">本地模型</a> 页安装。<span id="pyNote"></span></span></div></div>
+    <div class="field"><label for="device">设备</label>
+      <div class="ctl"><select id="device"><option value="auto">自动（有 NVIDIA 显卡就用 GPU）</option><option value="cuda">GPU（CUDA）</option><option value="cpu">CPU</option></select></div></div>
+    <div class="field"><label for="precision">精度</label>
+      <div class="ctl"><select id="precision"><option value="fp16">fp16（省显存，默认）</option><option value="fp32">fp32</option></select></div></div>
+    <div class="field"><label for="batchSize">每批图片数</label>
+      <div class="ctl"><input type="number" id="batchSize" min="1" max="256" step="1"><span class="hint">显存不够时会自动减半重试。</span></div></div>
+    <div class="field"><label for="idleMin">空闲卸载（分钟）</label>
+      <div class="ctl"><input type="number" id="idleMin" min="0" max="1440" step="1"><span class="hint">模型空闲这么久就关掉它的进程，释放显存和内存；下次用时重新加载（约半分钟）。0 = 一直留着。</span>
+        <label class="check"><input type="checkbox" id="unloadAfter"> 批次识别完、学习层生成后就立即释放（后面没有排队的任务时），不等空闲时间</label></div></div>
+    <div class="field"><label for="modelsDir">模型目录</label>
+      <div class="ctl"><div class="row"><input type="text" id="modelsDir" spellcheck="false" style="flex:1;min-width:240px" placeholder="默认：数据目录\models"><button type="button" data-pick="modelsDir">选择…</button></div></div></div>
+    <div class="field"><label for="runtimeDir">运行环境目录</label>
+      <div class="ctl"><div class="row"><input type="text" id="runtimeDir" spellcheck="false" style="flex:1;min-width:240px" placeholder="默认：数据目录\runtime"><button type="button" data-pick="runtimeDir">选择…</button></div>
+        <span class="hint">可以放到空间更大的磁盘（绝对路径，留空用默认）。<b>重启程序后生效</b>；已有的文件不会自动搬过去。最好不要放在 OneDrive 同步的文件夹里。</span></div></div>
+    <div class="save-row"><button type="button" class="primary" data-save="bioclip">保存</button></div>
+  </section>
+
+  <section class="card" id="llm">
+    <h2>LLM 复核 <span class="badge warn">实验性</span></h2>
+    <p class="hint" style="margin-top:0">让大模型看每组照片（最多 3 张）和前 5 个候选，再判断一次。低置信组把它选的种排到第一；中、高置信组不改顺序，只提示异议。照片去掉 GPS 等 EXIF 后发给所选的服务商。</p>
+    <details class="hint-more"><summary>异议可信吗？</summary><p>盲测里，中置信组它同意时，首选约八成正确；有异议时约三成。有异议的组值得多看一眼。</p></details>
+    <div class="field"><span class="label">默认档位</span>
+      <div class="ctl"><div class="seg">
+          <label><input type="radio" name="llmMode" value="off">关闭</label>
+          <label><input type="radio" name="llmMode" value="uncertain">只复核中、低置信组</label>
+          <label><input type="radio" name="llmMode" value="all">全部组</label></div>
+        <span class="hint">新建批次时的默认值，每个批次还可以单独选。</span></div></div>
+    <div class="field"><span class="label">调用方式</span>
+      <div class="ctl"><div class="seg">
+          <label><input type="radio" name="llmKind" value="cli">命令行工具（用订阅配额）</label>
+          <label><input type="radio" name="llmKind" value="api">API（按用量计费）</label></div></div></div>
+    <div class="field"><label for="llmProvider">服务</label>
+      <div class="ctl"><select id="llmProvider"></select>
+        <span class="hint" id="llmProviderHint"></span></div></div>
+    <div class="field" id="llmBaseRow"><label for="llmBase">接口地址</label>
+      <div class="ctl"><input type="text" id="llmBase" class="wide" spellcheck="false">
+        <span class="hint" id="llmBaseHint"></span></div></div>
+    <div class="field" id="llmKeyRow"><span class="label">API key</span>
+      <div class="ctl" id="llmKey"></div></div>
+    <div class="field"><label for="llmModel">模型</label>
+      <div class="ctl"><input type="text" id="llmModel" list="llmModels" spellcheck="false">
+        <datalist id="llmModels"></datalist>
+        <span class="hint" id="llmModelHint"></span></div></div>
+    <div class="field" id="llmEffortRow"><span class="label">思考档位</span>
+      <div class="ctl"><div class="seg">
+          <label><input type="radio" name="llmEffort" value="low">低</label>
+          <label><input type="radio" name="llmEffort" value="medium">中</label>
+          <label><input type="radio" name="llmEffort" value="high">高</label></div>
+        <span class="hint">推荐“低”：准确率差不多，更快也更省。模型不支持时自动忽略。</span></div></div>
+    <div class="field"><label for="llmRegion">拍摄地区</label>
+      <div class="ctl"><input type="text" id="llmRegion" class="wide" maxlength="60" placeholder="例如：中国广东">
+        <span class="hint">写进提示词，帮模型缩小范围；只发这段文字，不发照片里的坐标。</span></div></div>
+    <div class="field"><label for="llmWorkers">同时处理</label>
+      <div class="ctl"><input type="number" id="llmWorkers" min="1" max="8" step="1"><span class="hint">组（1–8）。太多会被限流。</span></div></div>
+    <div class="save-row"><button type="button" class="primary" data-save="llm">保存</button>
+      <button type="button" id="llmTest" title="保存这一区块，再检查能否连上、模型名对不对。不计费">保存并测试</button>
+      <button type="button" id="llmTrial" title="保存这一区块，再让模型看一张自带的小图：确认它真的能看图、能按格式回答。会用掉一次调用">试看一张图</button></div>
+    <div id="llmTestOut" class="small" style="margin-top:8px"></div>
+  </section>
+
+  <section class="card" id="grouping">
+    <h2>分组</h2>
+    <p class="hint" style="margin-top:0">按画面相似度、间隔时间和中间插拍的株数判断是否同一株。新建批次时可在“高级”里单独调整。</p>
+    <div class="field"><label for="level">分组松紧</label><div class="ctl"><select id="level"><option value="loose">宽松：少拆组</option><option value="normal">标准（推荐）</option><option value="strict">严格：少混组</option></select>
+      <span class="hint">一株拍很多张时选宽松，近缘种挨着拍时选严格。</span>
+      <details class="hint-more"><summary>实测数据</summary><p>4 次野外拍摄的 1,404 张照片（332 株，BioCLIP 2.5）：标准多拆 44 组、混错 16 张；宽松多拆 19 组、混错 37 张；严格多拆 76 组、混错 11 张。
+        没有本地模型时，拆错和混错都会更多。用 BioCLIP（2024）时松紧不起作用：只和上一张比，最长 60 秒，最多 6 张。</p></details></div></div>
+    <div class="field"><label for="gapS">最长间隔（秒）</label><div class="ctl"><input type="number" id="gapS" min="0" max="86400" step="1">
+      <span class="hint">离这一组最后一张超过这个时间，就算作另一株（默认 300）。</span></div></div>
+    <div class="field"><label for="maxN">每组最多张数</label><div class="ctl"><input type="number" id="maxN" min="1" max="100" step="1">
+      <span class="hint">默认 30。超过 5 张时，均匀挑 5 张发给 Pl@ntNet。</span></div></div>
+    <div class="save-row"><button type="button" class="primary" data-save="grouping">保存</button></div>
+  </section>
+
+  <section class="card" id="network">
+    <h2>网络</h2>
+    <div class="field"><span class="label">代理</span>
+      <div class="ctl"><div class="seg">
+          <label><input type="radio" name="proxy" value="system">跟随系统</label>
+          <label><input type="radio" name="proxy" value="none">不用代理</label>
+          <label><input type="radio" name="proxy" value="custom">自定义</label></div>
+        <input type="text" id="proxyUrl" class="wide" placeholder="http://127.0.0.1:7890" spellcheck="false">
+        <span class="hint">“跟随系统”读取 Windows 的代理设置。</span></div></div>
+    <div class="field"><label for="timeoutS">超时（秒）</label>
+      <div class="ctl"><input type="number" id="timeoutS" min="5" max="600" step="5"></div></div>
+    <div class="field"><label for="hfEndpoints">Hugging Face 地址</label>
+      <div class="ctl"><textarea id="hfEndpoints" spellcheck="false"></textarea>
+        <span class="hint">下载模型时按顺序尝试，一行一个。默认先用国内镜像 hf-mirror.com，再用官方 huggingface.co。</span></div></div>
+    <div class="field"><label for="pypiIndex">PyPI 镜像</label>
+      <div class="ctl"><input type="text" id="pypiIndex" class="wide" spellcheck="false"><span class="hint">安装运行环境时下载 open_clip 等依赖用；失败会自动改用 pypi.org。</span></div></div>
+    <div class="field"><label for="pyMirror">Python 下载镜像</label>
+      <div class="ctl"><input type="text" id="pyMirror" class="wide" spellcheck="false"><span class="hint">托管安装 Python 3.12 时用（python-build-standalone 的镜像）。</span></div></div>
+    <div class="save-row"><button type="button" class="primary" data-save="network">保存</button></div>
+  </section>
+
+  <section class="card" id="fusion">
+    <h2>融合权重 <span class="badge">只读</span></h2>
+    <p class="hint" style="margin-top:0">置信度（高 / 中 / 低）是按这组权重校准的，所以不提供修改。用 BioCLIP（2024），或有 Bot.CLIP、学习层参与的组标“未校准”，置信度只作参考。</p>
+    <details class="adv"><summary>各来源的权重</summary><div id="weights"></div></details>
+  </section>
+
+  <section class="card" id="data">
+    <h2>数据与诊断</h2>
+    <dl class="kv"><dt>数据目录</dt><dd class="path" id="dataDir">—</dd><dt>运行方式</dt><dd id="runMode">—</dd></dl>
+    <div class="row" style="margin-top:10px">
+      <button type="button" id="openData">打开数据目录</button>
+      <button type="button" id="openLogs">打开日志目录</button>
+      <a class="btn" href="/wizard.html">重新运行首次设置向导</a>
+    </div>
+    <h3>诊断包</h3>
+    <p class="hint">遇到问题时导出一个 zip（日志、版本、硬件、去掉 key 的配置），发给开发者。不含任何照片。</p>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="anon" checked> 隐藏路径中的文件夹名和用户名</label>
+      <button type="button" class="primary" id="diagBtn">导出诊断包</button>
+    </div>
+    <div id="diagOut"></div>
+    <h3>启动方式</h3>
+    <div class="field"><label for="uiMode">界面</label>
+      <div class="ctl"><select id="uiMode"><option value="window">程序窗口（默认）</option><option value="browser">浏览器（缺 WebView2 时的后备）</option></select>
+        <span class="hint">下次启动生效。</span>
+        <div class="row"><span class="hint">浏览器模式下，所有页面关闭约</span><input type="number" id="autoExit" min="10" max="86400" step="10"><span class="hint">秒后程序自动退出。</span></div></div></div>
+    <div class="save-row"><button type="button" class="primary" data-save="ui">保存</button></div>
+  </section>
+
+  <section class="card notices" id="about">
+    <h2>关于与第三方声明</h2>
+    <p><b>FloraSort</b> <span id="ver"></span> · 开源软件，GNU GPL v3（GPL-3.0-or-later）许可。批量鉴定照片文件夹里的植物：Pl@ntNet + 可选的本地 BioCLIP、名录和参考图库。</p>
+    <p class="pn-mark">Powered by <a href="https://plantnet.org" target="_blank" rel="noopener noreferrer">Pl@ntNet</a></p>
+    <p>本程序依靠三个开放资源：<b>Pl@ntNet</b>（在线识别，界面按其条款显示 “Powered by Pl@ntNet”）、
+      <b>BioCLIP</b>（Imageomics 研究所的本地模型，MIT 许可，用于分组、名录内排序和融合打分）、
+      <b>WCVP</b>（英国皇家植物园邱园的世界维管植物名录，统一现行学名和 APG IV 科）。发表用到本程序结果的研究时，请一并引用下面的文献。</p>
+    <p class="hint">名称：FloraSort = Flora（植物）+ Sort（归类）。</p>
+
+    <h3>Pl@ntNet</h3>
+    <p>照片识别使用 <a href="https://my.plantnet.org/" target="_blank" rel="noopener noreferrer">Pl@ntNet API</a>。每位用户用自己的 API key，并遵守 Pl@ntNet API 的使用条款；
+      审核页显示的参考图片来自 Pl@ntNet，版权归原作者。上传前照片会重新编码并去掉 GPS 等 EXIF 信息。</p>
+
+    <h3>BioCLIP 模型与 Tree of Life 数据</h3>
+    <p>本地模型由 Imageomics 发布，从 Hugging Face 官方仓库下载，<b>不随本程序分发</b>。模型权重为 MIT 许可；TreeOfLife-10M / TreeOfLife-200M 的文本嵌入按各数据集页面的许可使用。</p>
+    <div id="bioclipCites"></div>
+
+    <h3>WCVP（世界维管植物名录）</h3>
+    <p>内置的学名和异名数据来自 WCVP 第 16 版，<a href="https://creativecommons.org/licenses/by/3.0/" target="_blank" rel="noopener noreferrer">CC BY 3.0</a>：</p>
+    <p class="cite">Govaerts R (ed.). 2026. WCVP: World Checklist of Vascular Plants. Facilitated by the Royal Botanic Gardens, Kew.
+      https://doi.org/10.34885/egs6-cp24 [accessed 04 Jun 2026]</p>
+
+    <h3>GBIF</h3>
+    <p>WCVP 查不到的学名在线查询 GBIF 物种匹配接口（GBIF Backbone Taxonomy，GBIF Secretariat，<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>）。</p>
+
+    <h3>iNaturalist</h3>
+    <p>部分科、种的中文名来自 <a href="https://www.inaturalist.org/" target="_blank" rel="noopener noreferrer">iNaturalist</a> 的公开接口（zh-CN 名称），查询限速、结果缓存在本机。</p>
+
+    <h3>百度植物识别</h3>
+    <p>由<a href="https://ai.baidu.com/tech/imagerecognition/plant" target="_blank" rel="noopener noreferrer">百度智能云</a>提供，需要用户自己的 API Key 和 Secret Key，并遵守百度的服务条款。结果只缓存在本机。
+      百度只给中文名，对应的学名来自它附带的百科简介、你自己的名录和图库，以及 <a href="https://www.wikidata.org/" target="_blank" rel="noopener noreferrer">Wikidata</a>（<a href="https://creativecommons.org/publicdomain/zero/1.0/" target="_blank" rel="noopener noreferrer">CC0</a>；只发送植物名）。</p>
+
+    <h3>BotAI（Bot.CLIP、TaxonClean）</h3>
+    <p>实验性功能，由 BotAI（植物+，ai.plantplus.cn）提供，需要用户自己的 key 并遵守其服务条款。结果只缓存在本机，不再分发。内置的部分中文科名也参考了 TaxonClean 的结果。</p>
+
+    <h3>开源组件</h3>
+    <p class="cite">Python（PSF License）· Bottle（MIT）· pywebview（BSD-3-Clause）· pythonnet（MIT）· NumPy（BSD-3-Clause）· Pillow（MIT-CMU）·
+      pillow-heif（BSD-3-Clause，其二进制包含 libheif 等 LGPL 组件）· openpyxl（MIT）· requests（Apache-2.0）· PyInstaller（GPL-2.0，含 bootloader 例外）；
+      BioCLIP 运行环境另外使用 PyTorch（BSD-3-Clause）、open_clip（MIT）、uv（MIT / Apache-2.0）。完整的许可文本见程序目录下的 THIRD_PARTY_NOTICES.md。</p>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+<script>
+(() => {
+const { $, $$, esc, api, toast, busy } = PBI;
+PBI.shell("settings");
+
+const SOURCE_LABELS = { plantnet: "Pl@ntNet", checklist: "BioCLIP·名录内", bioclip: "BioCLIP·全库", learned: "图库学习", baidu: "百度", botclip: "Bot.CLIP" };
+const S = { cfg: null, checklists: [], defaultChecklist: null, dataDir: "" };
+
+PBI.keyEditor($("#pnKey"), "plantnet_api_key", { placeholder: "粘贴 Pl@ntNet API key" });
+PBI.keyEditor($("#bdKey"), "baidu_api_key", { label: "API Key", placeholder: "粘贴 API Key",
+  second: { name: "baidu_secret_key", label: "Secret Key", placeholder: "粘贴 Secret Key" } });
+PBI.onStatus(st => { const n = (st.baidu || {}).used; $("#bdUsed").textContent = n ? `这台电脑上已用 ${PBI.fmtNum(n)} 次。` : ""; });
+PBI.keyEditor($("#baKey"), "botai_api_key", { placeholder: "粘贴 BotAI API key" });
+
+// ---- LLM review: which service, its key, address and model -------------------------------------
+// S.llm: the list from /api/llm/providers; S.llmModels: model names a service returned, by provider id
+S.llm = []; S.llmModels = {};
+const llmKindOf = v => (v && v.kind === "cli" ? "cli" : "api");
+const llmVendor = () => S.llm.find(v => v.id === $("#llmProvider").value) || S.llm[0] || { id: "agy", kind: "cli", models: [], effort: false };
+/** Fill the service list for the chosen kind and select `id` when it belongs there. */
+function fillLlmProviders(id) {
+  const kind = radio("llmKind") || "cli", list = S.llm.filter(v => llmKindOf(v) === kind);
+  $("#llmProvider").innerHTML = list.map(v =>
+    `<option value="${esc(v.id)}">${esc(v.label)}${v.installed === false ? "（本机没找到）" : ""}</option>`).join("");
+  $("#llmProvider").value = list.some(v => v.id === id) ? id : (list[0] || {}).id || "";
+}
+function syncLlm() {
+  const v = llmVendor(), cli = v.kind === "cli";
+  $("#llmProviderHint").innerHTML = [v.note ? esc(v.note) : "",
+    v.key_url ? `<a href="${esc(v.key_url)}" target="_blank" rel="noopener noreferrer">${cli ? "安装说明" : "获取 key"}</a>` : ""].filter(Boolean).join(" ");
+  $("#llmKeyRow").hidden = cli;
+  if (!cli && $("#llmKey").dataset.name !== v.key_name) {      // a fresh editor per service: keys are never mixed up
+    const box = document.createElement("div");
+    $("#llmKey").replaceChildren(box);
+    $("#llmKey").dataset.name = v.key_name;
+    PBI.keyEditor(box, v.key_name, { placeholder: v.id === "custom" ? "粘贴这个接口的 key（本机服务可以不填）" : `粘贴 ${v.short} key`,
+                                         before: saveLlmTarget, onResult: r => rememberModels(v.id, r) });
+  }
+  $("#llmBaseRow").hidden = v.kind !== "openai";
+  $("#llmBase").placeholder = v.base_url || "例如 https://api.example.com/v1";
+  $("#llmBaseHint").textContent = v.base_url ? "留空 = 官方地址。用中转站或其它地区的入口时才需要填；这个 key 会发到你填的地址。"
+    : "必填，一般以 /v1 结尾。";
+  $("#llmModels").innerHTML = (S.llmModels[v.id] || v.models || []).map(m => `<option value="${esc(m)}">`).join("");
+  $("#llmModel").placeholder = v.default_model ? `留空 = 默认：${v.default_model}` : cli ? "留空 = 用它自己的默认模型" : "必填";
+  $("#llmModelHint").textContent = (S.llmModels[v.id] ? `点输入框可以从 ${S.llmModels[v.id].length} 个可用模型里选。` : "点“保存并测试”会列出可用的模型。")
+    + "必须是能看图的模型。";
+  $("#llmEffortRow").hidden = !v.effort;
+}
+function rememberModels(id, r) {
+  if (r && Array.isArray(r.models) && r.models.length) { S.llmModels[id] = r.models; syncLlm(); }
+}
+document.addEventListener("change", e => {
+  if (e.target.name === "llmKind") fillLlmProviders();
+  if (e.target.name === "llmKind" || e.target.id === "llmProvider") {     // names and addresses belong to one service
+    $("#llmModel").value = ""; $("#llmBase").value = ""; $("#llmTestOut").innerHTML = "";
+    syncLlm();
+  }
+});
+/** Before a key is tested: the server tests it at the saved service and address, which must be the ones shown here. */
+async function saveLlmTarget() {
+  if (!S.ready) throw new Error("设置没有读出来，请刷新页面再试");
+  const v = llmVendor(), base = v.kind === "openai" ? $("#llmBase").value.trim() : "", cur = S.cfg.llm || {};
+  if (cur.provider === v.id && (cur.base_url || "") === base) return;
+  S.cfg = await api("PATCH", "/api/settings", { llm: { provider: v.id, base_url: base, model: $("#llmModel").value.trim() } }, { quiet: true });
+  setVal("llmBase", S.cfg.llm.base_url || "");
+  showUnsaved();
+  PBI.refreshStatus();
+}
+async function checkLlm(button, trial) {
+  let patch;
+  try { patch = PATCHES.llm(); }
+  catch (err) { toast(err.message, "warn"); return; }
+  await busy(button, async () => {
+    S.cfg = await api("PATCH", "/api/settings", patch);
+    fillSection(S.cfg, "llm");
+    PBI.refreshStatus();
+    $("#llmTestOut").textContent = trial ? "已保存，正在让模型看图（命令行工具可能要一分钟）…" : "已保存，正在检查（不计费）…";
+    let r;
+    try { r = await api("POST", "/api/llm/test", trial ? { trial: true } : {}, { quiet: true }); }
+    catch (err) { r = { ok: false, message: err.message }; }
+    rememberModels(S.cfg.llm.provider, r);
+    $("#llmTestOut").innerHTML = r.ok ? `<span class="ok-text">✓ ${esc(r.message)}</span>` : `<span class="err-text">✗ ${esc(r.message || "测试失败")}</span>`;
+  });
+}
+$("#llmTest").onclick = e => checkLlm(e.currentTarget, false);
+$("#llmTrial").onclick = e => checkLlm(e.currentTarget, true);
+
+PBI.onStatus(st => {
+  S.dataDir = st.data_dir || S.dataDir;
+  $("#dataDir").textContent = st.data_dir || "—";
+  $("#runMode").textContent = { window: "程序窗口", browser: "浏览器后备模式", headless: "无界面服务（florasort-cli serve）" }[st.mode] || st.mode || "—";
+  $("#ver").textContent = st.version ? `v${st.version}` : "";
+});
+
+// ---- form <-> config --------------------------------------------------------------------------
+const get = (o, path, d) => path.split(".").reduce((x, k) => (x && typeof x === "object" && k in x ? x[k] : undefined), o) ?? d;
+const setVal = (id, v) => { const el = $("#" + id); if (el) el.value = v ?? ""; };
+const setChk = (id, v) => { const el = $("#" + id); if (el) el.checked = !!v; };
+const setRadio = (name, v) => { const r = $(`input[name=${name}][value="${v}"]`) || $(`input[name=${name}]`); if (r) r.checked = true; };
+const radio = name => ($(`input[name=${name}]:checked`) || {}).value;
+function num(id, { int = false, min = -Infinity, max = Infinity, label = id } = {}) {
+  const raw = $("#" + id).value.trim();
+  const v = Number(raw);
+  if (raw === "" || !Number.isFinite(v)) throw new Error(`“${label}”应为数字`);
+  if (int && !Number.isInteger(v)) throw new Error(`“${label}”应为整数`);
+  if (v < min || v > max) throw new Error(`“${label}”应在 ${min} 到 ${max} 之间`);
+  return v;
+}
+const labelOf = id => (($(`label[for=${id}]`) || {}).textContent || id).trim();
+
+function fill(cfg) {
+  const proj = get(cfg, "plantnet.project", "k-china");
+  const projects = [["k-china", "中国（k-china）"], ["all", "全球（all）"], ["none", "不用 Pl@ntNet"]];
+  if (!projects.some(p => p[0] === proj)) projects.push([proj, proj]);
+  $("#project").innerHTML = projects.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("");
+  setVal("project", proj);
+  setVal("nbResults", get(cfg, "plantnet.nb_results", 3));
+  const lang = get(cfg, "plantnet.lang", "zh");
+  if (!$(`#lang option[value="${CSS.escape(lang)}"]`)) $("#lang").insertAdjacentHTML("beforeend", `<option value="${esc(lang)}">${esc(lang)}</option>`);
+  setVal("lang", lang);
+  setChk("baiduOn", get(cfg, "baidu.enabled", true));
+  setVal("baiduPhotos", get(cfg, "baidu.photos_per_group", 2));
+  setRadio("clipMode", get(cfg, "botai.clip_mode", "fallback"));
+  setVal("clipPhotos", get(cfg, "botai.clip_photos_per_group", 2));
+  setChk("taxonclean", get(cfg, "botai.taxonclean", true));
+  setRadio("llmMode", get(cfg, "llm.mode", "off"));
+  setRadio("llmKind", llmKindOf(S.llm.find(v => v.id === get(cfg, "llm.provider", "agy"))));
+  fillLlmProviders(get(cfg, "llm.provider", "agy"));
+  setVal("llmModel", get(cfg, "llm.model", ""));
+  setVal("llmBase", get(cfg, "llm.base_url", ""));
+  setRadio("llmEffort", get(cfg, "llm.effort", "low"));
+  syncLlm();
+  setVal("llmRegion", get(cfg, "llm.region", ""));
+  setVal("llmWorkers", get(cfg, "llm.workers", 2));
+  setChk("inatZh", get(cfg, "names.inat_zh", true));
+  setChk("gbifOnline", get(cfg, "names.gbif_online", true));
+  setChk("simplifyCn", get(cfg, "names.simplify_cn", true));
+  setVal("cnBudget", get(cfg, "names.remote_cn_budget", 150));
+  setVal("folderPattern", get(cfg, "filing.folder_pattern", "{accepted} {cn}"));
+
+  setVal("level", get(cfg, "grouping.level", "normal"));
+  setVal("gapS", get(cfg, "grouping.gap_s", 300));
+  setVal("maxN", get(cfg, "grouping.max_n", 30));
+
+  const w = get(cfg, "fusion.weights", {}) || {};
+  $("#weights").innerHTML = `<div class="tbl-wrap"><table class="tbl weights"><thead><tr><th>来源</th><th class="num">权重</th><th>说明</th></tr></thead><tbody>${
+    Object.keys(SOURCE_LABELS).map(k => `<tr><td>${esc(SOURCE_LABELS[k])}</td><td class="num">${esc(w[k] ?? "—")}</td><td class="muted small">${esc({
+      plantnet: "按 Pl@ntNet 的分数", checklist: "BioCLIP 在名录范围内的排序，含图库加分", bioclip: "BioCLIP 在 Tree of Life 全库上的排序，含图库加分",
+      learned: "学习层（实际取学习层自己的权重）", baidu: "百度植物识别的平均分数", botclip: "Bot.CLIP 平均置信度，未校准" }[k])}</td></tr>`).join("")}</tbody></table></div>
+    <p class="hint">每个来源取前 ${esc(get(cfg, "fusion.per_source", 3))} 个候选参与融合。</p>`;
+
+  setChk("bcEnabled", get(cfg, "bioclip.enabled", true));
+  setVal("device", get(cfg, "bioclip.device", "auto"));
+  setVal("precision", get(cfg, "bioclip.precision", "fp16"));
+  setVal("batchSize", get(cfg, "bioclip.batch_size", 16));
+  setVal("idleMin", get(cfg, "bioclip.idle_unload_min", 10));
+  setChk("unloadAfter", get(cfg, "bioclip.unload_after_batch", true));
+  setVal("modelsDir", get(cfg, "paths.models_dir", ""));
+  setVal("runtimeDir", get(cfg, "paths.runtime_dir", ""));
+  const py = get(cfg, "bioclip.python_exe", null);
+  $("#pyNote").innerHTML = py ? `当前使用已有的 Python：<span class="path">${esc(py)}</span>` : "";
+
+  setRadio("proxy", get(cfg, "network.proxy", "system"));
+  setVal("proxyUrl", get(cfg, "network.proxy_url", ""));
+  syncProxy();
+  setVal("timeoutS", get(cfg, "network.timeout_s", 60));
+  setVal("hfEndpoints", (get(cfg, "network.hf_endpoints", []) || []).join("\n"));
+  setVal("pypiIndex", get(cfg, "network.pypi_index", ""));
+  setVal("pyMirror", get(cfg, "network.python_mirror", ""));
+
+  setVal("uiMode", get(cfg, "ui.mode", "window"));
+  setVal("autoExit", get(cfg, "ui.auto_exit_s", 90));
+}
+
+/** After saving one section: show what was stored there, keep unsaved edits in the others. */
+function fillSection(cfg, section) {
+  const keep = $$("section.card input, section.card select, section.card textarea")
+    .filter(el => !el.closest("#" + section) && !["file", "password"].includes(el.type)).map(el => [el, el.value, el.checked]);
+  fill(cfg);
+  for (const [el, value, checked] of keep) { el.value = value; el.checked = checked; }
+  const service = keep.find(([el]) => el.id === "llmProvider");       // its options depend on the kind chosen above
+  if (service) fillLlmProviders(service[1]);
+  syncProxy(); syncLlm(); showUnsaved();
+}
+
+// ---- "有改动未保存" beside the button of a section -------------------------------------------------
+const plain = v => JSON.stringify(v === undefined || v === "" ? null : v);
+/** Is anything in the patch of a section different from what is stored? */
+function differs(patch, stored) {
+  return Object.entries(patch).some(([k, v]) => { const now = (stored || {})[k];
+    return v && typeof v === "object" && !Array.isArray(v) ? differs(v, now) : plain(v) !== plain(now); });
+}
+function isUnsaved(section) {
+  if (section === "identify" && ($("#defaultChecklist").value || null) !== S.defaultChecklist) return true;
+  try { return differs(PATCHES[section](false), S.cfg); }
+  catch (e) { return true; }                       // a value that cannot be saved as it is
+}
+function showUnsaved() {
+  if (!S.ready) return;                            // nothing was read: nothing to compare with
+  for (const b of $$("button[data-save]")) $(".unsaved", b.closest(".save-row")).hidden = !isUnsaved(b.dataset.save);
+}
+$$(".save-row").forEach(row => row.insertAdjacentHTML("afterbegin", `<span class="unsaved" role="status" hidden>有改动未保存</span>`));
+for (const ev of ["input", "change"]) document.addEventListener(ev, () => showUnsaved());
+
+function syncProxy() { $("#proxyUrl").disabled = radio("proxy") !== "custom"; }
+document.addEventListener("change", e => { if (e.target.name === "proxy") syncProxy(); });
+
+function fillChecklists() {
+  const sel = $("#defaultChecklist");
+  const def = S.checklists.find(c => c.is_default);
+  S.defaultChecklist = def ? def.id : null;
+  sel.innerHTML = `<option value="">不使用名录</option>` + S.checklists.map(c =>
+    `<option value="${esc(c.id)}">${esc(c.name)}（${PBI.fmtNum(c.species)} 种）</option>`).join("");
+  sel.value = S.defaultChecklist || "";
+  showUnsaved();
+}
+
+const URL_RE = /^https?:\/\/[^\s]+$/i;
+const PATCHES = {
+  identify: () => ({
+    plantnet: { project: $("#project").value, nb_results: num("nbResults", { int: true, min: 1, max: 20, label: "每组候选数" }), lang: $("#lang").value },
+    baidu: { enabled: $("#baiduOn").checked, photos_per_group: num("baiduPhotos", { int: true, min: 1, max: 5, label: "百度每组张数" }) },
+    botai: { clip_mode: radio("clipMode") || "off", clip_photos_per_group: num("clipPhotos", { int: true, min: 1, max: 5, label: "Bot.CLIP 每组张数" }),
+             taxonclean: $("#taxonclean").checked },
+    names: { inat_zh: $("#inatZh").checked, gbif_online: $("#gbifOnline").checked, simplify_cn: $("#simplifyCn").checked,
+             remote_cn_budget: num("cnBudget", { int: true, min: 0, max: 100000, label: "远程查询上限" }) },
+    filing: { folder_pattern: (() => { const v = $("#folderPattern").value.trim(); if (!v) throw new Error("物种文件夹命名不能为空"); return v; })() },
+  }),
+  llm: (complete = true) => {                      // complete: it must be possible to use it
+    const model = $("#llmModel").value.trim();
+    if (model && !/^[A-Za-z0-9][A-Za-z0-9._\-/:@+]{0,99}$/.test(model)) throw new Error("模型名只能包含字母、数字和 . - _ / : @ +");
+    const v = llmVendor(), base = v.kind === "openai" ? $("#llmBase").value.trim() : "";
+    if (complete && v.id === "custom" && !(base && model)) throw new Error("自定义接口要填接口地址和模型名");
+    return { llm: { mode: radio("llmMode") || "off", provider: v.id, model, base_url: base, effort: radio("llmEffort") || "low",
+                    region: $("#llmRegion").value.trim().slice(0, 60),
+                    workers: num("llmWorkers", { int: true, min: 1, max: 8, label: "同时处理" }) } };
+  },
+  grouping: () => ({ grouping: {
+    level: $("#level").value, gap_s: num("gapS", { min: 0, max: 86400, label: "最长间隔" }),
+    max_n: num("maxN", { int: true, min: 1, max: 100, label: "每组最多张数" }) } }),
+  bioclip: () => {
+    const dir = id => { const v = PBI.stripQuotes($("#" + id).value); if (v && !/^([A-Za-z]:[\\/]|\\\\)/.test(v)) throw new Error(`“${labelOf(id)}”必须是绝对路径`); return v || null; };
+    return {
+      bioclip: { enabled: $("#bcEnabled").checked, device: $("#device").value, precision: $("#precision").value,
+                 batch_size: num("batchSize", { int: true, min: 1, max: 256, label: "每批图片数" }),
+                 idle_unload_min: num("idleMin", { int: true, min: 0, max: 1440, label: "空闲卸载" }),
+                 unload_after_batch: $("#unloadAfter").checked },
+      paths: { models_dir: dir("modelsDir"), runtime_dir: dir("runtimeDir") },
+    };
+  },
+  network: () => {
+    const proxy = radio("proxy") || "system";
+    const proxyUrl = $("#proxyUrl").value.trim();
+    if (proxy === "custom" && !/^(https?|socks5h?):\/\/\S+$/i.test(proxyUrl)) throw new Error("自定义代理要填完整地址，例如 http://127.0.0.1:7890");
+    const hf = $("#hfEndpoints").value.split(/\s*\n\s*/).map(s => s.trim().replace(/\/+$/, "")).filter(Boolean);
+    if (!hf.length) throw new Error("至少要有一个 Hugging Face 地址");
+    const bad = hf.find(u => !URL_RE.test(u));
+    if (bad) throw new Error(`地址无效：${bad}`);
+    for (const [id, label] of [["pypiIndex", "PyPI 镜像"], ["pyMirror", "Python 下载镜像"]])
+      if (!URL_RE.test($("#" + id).value.trim())) throw new Error(`“${label}”应以 http:// 或 https:// 开头`);
+    return { network: { proxy, proxy_url: proxyUrl, timeout_s: num("timeoutS", { int: true, min: 5, max: 600, label: "超时" }), hf_endpoints: hf,
+                        pypi_index: $("#pypiIndex").value.trim(), python_mirror: $("#pyMirror").value.trim() } };
+  },
+  ui: () => ({ ui: { mode: $("#uiMode").value, auto_exit_s: num("autoExit", { int: true, min: 10, max: 86400, label: "自动退出" }) } }),
+};
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("button[data-save]");
+  if (b) {
+    const section = b.dataset.save;
+    let patch;
+    try { patch = PATCHES[section](); }
+    catch (err) { toast(err.message, "warn"); return; }
+    busy(b, async () => {
+      S.cfg = await api("PATCH", "/api/settings", patch);
+      if (section === "identify") await saveDefaultChecklist();
+      fillSection(S.cfg, b.closest("section").id);
+      toast(section === "bioclip" && patch.paths && (patch.paths.models_dir !== (S.prevPaths || {}).models_dir ||
+            patch.paths.runtime_dir !== (S.prevPaths || {}).runtime_dir) ? "已保存。目录改动在重启程序后生效。" : "已保存", "ok");
+      S.prevPaths = get(S.cfg, "paths", {});
+      PBI.refreshStatus();
+    });
+    return;
+  }
+  const p = e.target.closest("button[data-pick]");
+  if (p) {
+    const id = p.dataset.pick;
+    PBI.pickFolder(`选择${labelOf(id)}`, $("#" + id).value || null).then(path => { if (path) { $("#" + id).value = path; showUnsaved(); } });
+  }
+});
+
+async function saveDefaultChecklist() {
+  const want = $("#defaultChecklist").value || null;
+  if (want === S.defaultChecklist) return;
+  if (want) await api("PATCH", `/api/checklists/${encodeURIComponent(want)}`, { default: true });
+  else if (S.defaultChecklist) await api("PATCH", `/api/checklists/${encodeURIComponent(S.defaultChecklist)}`, { default: false });
+  await loadChecklists();
+}
+
+async function loadChecklists() {
+  try { const l = await api("GET", "/api/checklists", null, { quiet: true }); S.checklists = Array.isArray(l) ? l : []; }
+  catch (e) { S.checklists = []; }
+  fillChecklists();
+}
+
+// ---- data / diagnostics ---------------------------------------------------------------------
+$("#openData").onclick = e => busy(e.currentTarget, () => PBI.openPath(S.dataDir));
+$("#openLogs").onclick = e => busy(e.currentTarget, () => PBI.openPath(S.dataDir ? S.dataDir.replace(/[\\/]+$/, "") + "\\logs" : ""));
+$("#diagBtn").onclick = e => busy(e.currentTarget, async () => {
+  $("#diagOut").innerHTML = `<p class="muted small">正在打包…</p>`;
+  let r;
+  try { r = await api("POST", "/api/diagnostics", { anonymize_paths: $("#anon").checked }, { quiet: true }); }
+  catch (err) { $("#diagOut").innerHTML = PBI.errorBox(err, "导出诊断包"); return; }
+  const dir = String(r.path || "").replace(/[\\/][^\\/]*$/, "");
+  $("#diagOut").innerHTML = `<div class="notice ok small">已导出：<span class="path">${esc(r.path)}</span>
+    <button type="button" class="sm" id="diagOpen">打开所在文件夹</button></div>`;
+  $("#diagOpen").onclick = () => PBI.openPath(dir).catch(() => {});
+});
+
+// ---- citations from the model registry --------------------------------------------------------
+async function loadCitations() {
+  let models = [];
+  try { models = ((await api("GET", "/api/models", null, { quiet: true })) || {}).models || []; } catch (e) { models = []; }
+  const cites = models.filter(m => m.citation);
+  $("#bioclipCites").innerHTML = cites.length
+    ? cites.map(m => `<p class="cite"><b>${esc(m.short_title || m.title || m.id)}</b>（${esc(m.license || "MIT")}）：${esc(m.citation)}</p>`).join("")
+    : `<p class="cite">Stevens S. et al. BioCLIP: A Vision Foundation Model for the Tree of Life. CVPR 2024. doi:10.57967/hf/1511</p>
+       <p class="cite">Gu J. et al. BioCLIP 2: Emergent Properties from Scaling Hierarchical Contrastive Learning. NeurIPS 2025. doi:10.57967/hf/5765</p>`;
+}
+
+async function load() {
+  try { S.llm = ((await api("GET", "/api/llm/providers", null, { quiet: true })) || {}).providers || []; } catch (e) { S.llm = []; }
+  try { S.cfg = await api("GET", "/api/settings", null, { quiet: true }); }
+  catch (e) {
+    $("#loadErr").innerHTML = PBI.errorBox(e, "读取设置") ;
+    $$("button[data-save], #llmTest, #llmTrial").forEach(b => { b.disabled = true; b.title = "设置读取失败，暂时不能保存"; });
+    S.cfg = {};
+  }
+  fill(S.cfg);
+  S.ready = !!Object.keys(S.cfg).length;
+  S.prevPaths = get(S.cfg, "paths", {});
+  loadChecklists();
+  loadCitations();
+  if (location.hash) { const t = document.querySelector(location.hash); if (t) setTimeout(() => t.scrollIntoView(), 50); }
+}
+load();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+# Pinned build environment (.venv-build). Install with:
+#   uv pip install --python .venv-build\Scripts\python.exe -r requirements-build.txt
+# Never add torch / open_clip / pandas here: the frozen app must not contain them.
+bottle==0.13.4
+pywebview==6.2.1
+pythonnet==3.2.1
+clr_loader==0.3.1
+numpy==1.26.4
+pillow==13.0.0
+pillow-heif==1.8.1
+openpyxl==3.1.5
+requests==2.34.2
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.10
+pytest

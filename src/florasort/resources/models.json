@@ -1,0 +1,245 @@
+{
+ "schema": 1,
+ "generated": "2026-11-18T13:14:22",
+ "generator": "tools/update_model_manifest.py",
+ "default_model": "bioclip-2",
+ "url_templates": {
+  "model": "{endpoint}/{repo}/resolve/{revision}/{file}",
+  "dataset": "{endpoint}/datasets/{repo}/resolve/{revision}/{file}"
+ },
+ "models": [
+  {
+   "id": "bioclip-1",
+   "title": "BioCLIP（2024，ViT-B/16）",
+   "short_title": "BioCLIP（2024）",
+   "year": 2024,
+   "arch": "ViT-B/16",
+   "dim": 512,
+   "preprocess": "tol_resize",
+   "repo": "imageomics/bioclip",
+   "revision": "ce901ab3c6a913f9e9ef94ce6d27761069f4f01c",
+   "weights": "open_clip_pytorch_model.bin",
+   "files": [
+    {
+     "name": "open_clip_config.json",
+     "size": 469,
+     "sha256": "86d418d7046fa9212ab70eb7cb3deeef02be46f39d7948bad5dc7649f8277208"
+    },
+    {
+     "name": "open_clip_pytorch_model.bin",
+     "size": 598599013,
+     "sha256": "e380384f0c30d425d8c6c40f24471f9dd497fbdfa734a89c461a94aee95f0ef4"
+    }
+   ],
+   "tol": {
+    "repo": "imageomics/TreeOfLife-10M",
+    "revision": "91debffb7146c32c89d76feb1eb575b555e2ecc7",
+    "npy": {
+     "name": "embeddings/txt_emb_species.npy",
+     "size": 787435648,
+     "sha256": "91ce02dff2433222e3138b8bf7eefa1dd74b30f4d406c16cd3301f66d65ab4ed"
+    },
+    "json": {
+     "name": "embeddings/txt_emb_species.json",
+     "size": 65731052,
+     "sha256": "844e6fabc06cac072214d566b78f40825b154efa9479eb11285030ca038b2ece"
+    },
+    "dtype": "<f4",
+    "shape": [
+     512,
+     384490
+    ],
+    "n_all": 384490
+   },
+   "n_plants": 108977,
+   "n_plants_exact": true,
+   "download_mb": 1385,
+   "disk_mb": 682,
+   "install_peak_mb": 1496,
+   "requires": {
+    "ram_gb": 8,
+    "vram_gb": 2,
+    "disk_gb": 1.6
+   },
+   "minimum": {
+    "ram_gb": 6,
+    "vram_gb": 0
+   },
+   "cpu_ok": true,
+   "recommended_hw": "没有独立显卡的普通电脑也能用（CPU）；内存 8 GB 以上",
+   "speed_note": "CPU 约 0.1–0.4 秒/张（估计）；有 NVIDIA 显卡时每秒数十张",
+   "summary": "体积最小，没有独立显卡也能跑。准确率明显低于 BioCLIP 2，只认约 10.9 万种植物（另外两个约 35 万种）。",
+   "calibrated": false,
+   "experimental": false,
+   "default": false,
+   "fusion": {
+    "open_s0": 0.85,
+    "open_w": 40.0,
+    "checklist_s0": 0.8,
+    "checklist_w": 5.0,
+    "calibrated": false
+   },
+   "license": "MIT",
+   "homepage": "https://huggingface.co/imageomics/bioclip",
+   "doi": "10.57967/hf/1511",
+   "citation": "Stevens S. et al. BioCLIP: A Vision Foundation Model for the Tree of Life. CVPR 2024. doi:10.57967/hf/1511"
+  },
+  {
+   "id": "bioclip-2",
+   "title": "BioCLIP 2（2025，ViT-L/14）",
+   "short_title": "BioCLIP 2",
+   "year": 2025,
+   "arch": "ViT-L/14",
+   "dim": 768,
+   "preprocess": "tol_resize",
+   "repo": "imageomics/bioclip-2",
+   "revision": "2957b322090f9cb17ae72c71981c7218a28d81e0",
+   "weights": "open_clip_model.safetensors",
+   "files": [
+    {
+     "name": "open_clip_config.json",
+     "size": 534,
+     "sha256": "1bf947e96e943fe50efd5c3e26c37f843a2fa3c358967719a68c8a6d17ce68c8"
+    },
+    {
+     "name": "open_clip_model.safetensors",
+     "size": 1710517724,
+     "sha256": "b7b2bf6fbc95799e42630e394cf95803892ab447c1a8ab629dbc82fbeaf7dfef"
+    }
+   ],
+   "tol": {
+    "repo": "imageomics/TreeOfLife-200M",
+    "revision": "5f2dc493b3dc0e544438a04038ab15faa646b749",
+    "npy": {
+     "name": "embeddings/txt_emb_bioclip-2.npy",
+     "size": 2664821888,
+     "sha256": "c72442de7b0cb7fcb55ab7ca08099d0f42fbd6769efe16ca64c1daa7a8b87db2"
+    },
+    "json": {
+     "name": "embeddings/txt_emb_bioclip-2.json",
+     "size": 91586174,
+     "sha256": "4648928b006f85d83d28e5a27074ca9363465d82e778d708b369c5eaf54b8ef5"
+    },
+    "dtype": "<f4",
+    "shape": [
+     768,
+     867455
+    ],
+    "n_all": 867455
+   },
+   "n_plants": 350398,
+   "n_plants_exact": true,
+   "download_mb": 4260,
+   "disk_mb": 2160,
+   "install_peak_mb": 4788,
+   "requires": {
+    "ram_gb": 12,
+    "vram_gb": 6,
+    "disk_gb": 5.1
+   },
+   "minimum": {
+    "ram_gb": 8,
+    "vram_gb": 4
+   },
+   "cpu_ok": true,
+   "recommended_hw": "NVIDIA 显卡 6 GB 显存以上 + 16 GB 内存（4–6 GB 显存用 fp16 也可以）",
+   "speed_note": "RTX 4060 笔记本实测约 19 张/秒（含读图；只算模型约 25 张/秒）；笔记本 CPU 实测约 0.5 秒/张，老电脑约 1–2 秒/张",
+   "summary": "体积约为 BioCLIP 2.5 的一半，6 GB 显存就够。",
+   "calibrated": true,
+   "experimental": false,
+   "default": true,
+   "fusion": {
+    "open_s0": 0.85,
+    "open_w": 40.0,
+    "checklist_s0": 0.8,
+    "checklist_w": 5.0,
+    "calibrated": true
+   },
+   "license": "MIT",
+   "homepage": "https://huggingface.co/imageomics/bioclip-2",
+   "doi": "10.57967/hf/5765",
+   "citation": "Gu J. et al. BioCLIP 2: Emergent Properties from Scaling Hierarchical Contrastive Learning. NeurIPS 2025. doi:10.57967/hf/5765"
+  },
+  {
+   "id": "bioclip-2.5",
+   "title": "BioCLIP 2.5（2026，ViT-H/14）",
+   "short_title": "BioCLIP 2.5",
+   "year": 2026,
+   "arch": "ViT-H/14",
+   "dim": 1024,
+   "preprocess": "open_clip",
+   "repo": "imageomics/bioclip-2.5-vith14",
+   "revision": "6e3d04e3d6522012c88181085c5ae666e14c45cd",
+   "weights": "open_clip_model.safetensors",
+   "files": [
+    {
+     "name": "open_clip_config.json",
+     "size": 560,
+     "sha256": "4c131846348300c77b5bee06690b0e94ee85ca9ce9a30a853b36084d00dcd25c"
+    },
+    {
+     "name": "open_clip_model.safetensors",
+     "size": 3944517804,
+     "sha256": "ac2e37c2f89ef8e6b889176a9a3f418970ad9db15a218bd29e3321e95c46ae97"
+    }
+   ],
+   "tol": {
+    "repo": "imageomics/TreeOfLife-200M",
+    "revision": "5f2dc493b3dc0e544438a04038ab15faa646b749",
+    "npy": {
+     "name": "embeddings/txt_emb_bioclip-2.5-vith14.npy",
+     "size": 3255820416,
+     "sha256": "d1cc734330d17ea26e6f713b289b2138b4adc90d4f524349cd16fab42d5c3358"
+    },
+    "json": {
+     "name": "embeddings/txt_emb_bioclip-2.5-vith14.json",
+     "size": 84142188,
+     "sha256": "af0cb41ffbfb31e6a2e2d5e3a402529ec8245a4268f42ce45ee4e977b7127443"
+    },
+    "dtype": "<f4",
+    "shape": [
+     1024,
+     794878
+    ],
+    "n_all": 794878
+   },
+   "n_plants": 348987,
+   "n_plants_exact": true,
+   "download_mb": 6947,
+   "disk_mb": 4458,
+   "install_peak_mb": 7644,
+   "requires": {
+    "ram_gb": 16,
+    "vram_gb": 8,
+    "disk_gb": 8.2
+   },
+   "minimum": {
+    "ram_gb": 16,
+    "vram_gb": 6
+   },
+   "cpu_ok": false,
+   "recommended_hw": "NVIDIA 显卡 8 GB 显存以上 + 16 GB 内存（6 GB 显存也能跑）",
+   "speed_note": "RTX 4060 笔记本实测约 15 张/秒（含读图），约为 BioCLIP 2 的八成；显存峰值约 3.5 GB；CPU 约 1–4 秒/张，不建议",
+   "summary": "最准：和 Pl@ntNet 合并后，首选正确率比 BioCLIP 2 高 4–8 个百分点；体积约为它的两倍。",
+   "calibrated": true,
+   "experimental": false,
+   "default": false,
+   "fusion": {
+    "open_s0": 0.8,
+    "open_w": 80.0,
+    "checklist_s0": 0.95,
+    "checklist_w": 2.0,
+    "checklist_temperature": 2.115,
+    "conf_checklist_high": 0.99,
+    "conf_checklist_mid": 0.6,
+    "conf_bioclip_mid": 0.6,
+    "learned_min_sim": 0.76,
+    "calibrated": true
+   },
+   "license": "MIT",
+   "homepage": "https://huggingface.co/imageomics/bioclip-2.5-vith14",
+   "doi": "10.57967/hf/10131",
+   "citation": "Gu J. et al. BioCLIP 2.5 Huge. Hugging Face, 2026. doi:10.57967/hf/10131 （论文同 BioCLIP 2，NeurIPS 2025）"
+  }
+ ]
+}

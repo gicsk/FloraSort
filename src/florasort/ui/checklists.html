@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>名录 · FloraSort</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  #clSearch { min-width: 200px; }
+  .st-accepted { color: var(--accent); }
+  .st-synonym { color: var(--info); }
+  .st-cn_only { color: var(--muted); }
+  .st-not_in_wcvp, .st-unresolved { color: var(--warn); }
+  td.raw { color: var(--muted); }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="page-head">
+    <h1>名录</h1>
+    <span class="lead">调查地点已知的物种清单。BioCLIP 会在名录范围内再排一次，名录外的候选标黄。</span>
+  </div>
+
+  <section class="card">
+    <div class="card-head"><h2>导入名录</h2></div>
+    <div class="field">
+      <label for="clName">名称</label>
+      <div class="ctl"><input type="text" id="clName" class="wide" placeholder="留空则用文件名">
+        <span class="hint">txt / csv / tsv / xlsx，最大 20 MB。txt 每行一个：“学名”“学名 中文名”或只写中文名，# 开头的行忽略；表格自动找学名和中文名两列。异名会换成现行名。</span></div>
+    </div>
+    <div id="drop"></div>
+    <div id="report"></div>
+  </section>
+
+  <section class="card" id="inat">
+    <div class="card-head"><h2>按地点从 iNaturalist 生成名录</h2></div>
+    <p class="hint">没有现成名录时，用 iNaturalist 上这个地点周围的研究级观察记录生成一份。没人拍过的种会漏掉。需要联网，坐标和半径会发给 iNaturalist。</p>
+    <div class="field">
+      <label for="inLat">中心坐标</label>
+      <div class="ctl"><div class="row">
+          <input type="number" id="inLat" step="any" min="-90" max="90" placeholder="纬度" aria-label="纬度">
+          <input type="number" id="inLng" step="any" min="-180" max="180" placeholder="经度" aria-label="经度">
+          <button type="button" id="inFromPhotos">从照片文件夹读取…</button></div>
+        <span class="hint" id="inCenterHint">十进制度数，例如 22.56、114.50；南纬、西经写负数。也可以选这次的照片文件夹，按照片的 GPS 取中心。</span></div>
+    </div>
+    <div class="field">
+      <label for="inRadius">半径</label>
+      <div class="ctl"><div class="row"><input type="number" id="inRadius" min="1" max="200" step="1" value="20"><span>km</span></div>
+        <span class="hint">1～200 km。山地考察一般 10～30 km；范围太大会混进别处的物种。</span></div>
+    </div>
+    <div class="field">
+      <label for="inMin">最少观察次数</label>
+      <div class="ctl"><input type="number" id="inMin" min="1" step="1" value="1">
+        <span class="hint">设为 2～3 可以去掉只被记录过一次的物种（多为栽培或偶见）。</span></div>
+    </div>
+    <div class="field">
+      <label for="inName">名称</label>
+      <div class="ctl"><input type="text" id="inName" class="wide" placeholder="留空则为“iNaturalist 纬度 经度 半径”"></div>
+    </div>
+    <div class="row end"><button type="button" class="primary" id="inGo">生成名录</button></div>
+    <div id="inJob"></div>
+    <div id="inReport"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>已导入的名录</h2><span class="spacer"></span>
+      <button class="ghost" id="reload" type="button">刷新</button></div>
+    <div id="list"><p class="muted">正在加载…</p></div>
+    <div id="tcJob"></div>
+  </section>
+
+  <section class="card" id="detail" hidden>
+    <div class="card-head"><h2 id="dTitle">名录内容</h2><span class="spacer"></span>
+      <button class="ghost" id="dClose" type="button">收起</button></div>
+    <div id="dStats"></div>
+    <div class="row" style="margin:8px 0">
+      <div class="tabs" id="dTabs"></div><span class="spacer" style="flex:1"></span>
+      <input type="search" id="clSearch" placeholder="搜索学名或中文名">
+    </div>
+    <div id="dTable"></div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+<script>
+(() => {
+const { $, $$, esc, api, toast, busy } = PBI;
+PBI.shell("checklists");
+
+const STATUS_ZH = { accepted: "现行名", synonym: "异名→现行名", cn_only: "只有中文名", not_in_wcvp: "WCVP 查不到", unresolved: "无法识别" };
+const S = { list: [], detail: null, tab: "all", q: "", botai: false };
+const MAX_ROWS = 500;
+
+PBI.onStatus(st => {
+  const was = S.botai;
+  S.botai = !!(st.botai && st.botai.configured);
+  if (was !== S.botai) renderList();
+});
+
+// ---- import ---------------------------------------------------------------------------------
+PBI.dropZone($("#drop"), { accept: ".txt,.csv,.tsv,.xlsx", label: "把名录文件拖到这里，或", onFile: async file => {
+  if (file.size > 20 * 1024 * 1024) { toast("文件超过 20 MB", "error"); return; }
+  $("#report").innerHTML = `<p class="muted small">正在解析 ${esc(file.name)}（逐条查 WCVP，可能要几秒）…</p>`;
+  let r;
+  try { r = await PBI.upload("/api/checklists", file, { "X-Name": $("#clName").value.trim() }); }
+  catch (e) { $("#report").innerHTML = PBI.errorBox(e, "导入名录"); return; }
+  $("#clName").value = "";
+  $("#report").innerHTML = `<div class="notice ok">已导入“${esc(r.name || file.name)}”。</div>` + PBI.checklistReportHtml(r);
+  toast(`已导入名录：${r.name || file.name}`, "ok");
+  loadList();
+  prefetchGbif(r, $("#report"));
+} });
+
+// ---- GBIF ahead of the first identification -------------------------------------------------
+// A batch needs every checklist name's GBIF key (to match synonyms across sources). Asking now,
+// with progress, saves the wait at the start of the first identification; cancelling is harmless.
+async function prefetchGbif(c, where) {
+  let r;
+  try { r = await api("POST", `/api/checklists/${encodeURIComponent(c.id)}/prefetch`, {}, { quiet: true }); }
+  catch (e) { return; }                      // not essential: the batch start asks for the rest
+  if (!r || !r.job_id) return;
+  const wrap = document.createElement("div");
+  wrap.innerHTML = `<div class="pf-job"></div><p class="hint">提前核对 ${PBI.fmtNum(r.missing)} 个名字的异名（只查一次），开始识别时就不用等。可以取消，识别时会接着查。</p>`;
+  where.append(wrap);
+  PBI.trackJob($(".pf-job", wrap), r.job_id, { title: `预取 GBIF 异名关系：${c.name || c.id}`,
+    doneToast: job => `GBIF 已查好 ${PBI.fmtNum((job.result || {}).queried)} 个名字` });
+}
+
+// ---- checklist from iNaturalist -------------------------------------------------------------
+const num = id => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
+
+$("#inFromPhotos").onclick = async e => {
+  const btn = e.currentTarget;
+  const folder = await PBI.pickFolder("选择照片文件夹（按照片的 GPS 取中心）");
+  if (!folder) return;
+  await busy(btn, async () => {
+    $("#inCenterHint").textContent = "正在读取照片的 GPS…";
+    let c;
+    try { c = await api("POST", "/api/checklists/inat/center", { folder }, { quiet: true }); }
+    catch (err) { $("#inCenterHint").innerHTML = `<span class="warn-text">${esc(err.message)}</span>`; return; }
+    $("#inLat").value = c.lat; $("#inLng").value = c.lng; $("#inRadius").value = c.radius_km;
+    const cloud = c.cloud_only ? `，跳过 ${PBI.fmtNum(c.cloud_only)} 张只在 OneDrive 云端的` : "";
+    const sampled = c.read < c.photos - (c.cloud_only || 0) ? `（照片较多，均匀抽读了 ${PBI.fmtNum(c.read)} 张）` : "";
+    const wide = c.spread_km > 50 ? ` <span class="warn-text">照片分布很散，一个圆可能不合适，可以分别按各地点生成。</span>` : "";
+    $("#inCenterHint").innerHTML = `${esc(PBI.fmtNum(c.with_gps))} 张照片有 GPS${esc(cloud)}${esc(sampled)}；九成照片离中心不到 ${esc(c.spread_km)} km，最远 ${esc(c.max_km)} km。半径已按分布填好。${wide}`;
+  });
+};
+
+$("#inGo").onclick = async () => {
+  const btn = $("#inGo");
+  const body = { lat: num("#inLat"), lng: num("#inLng"), radius_km: num("#inRadius") ?? 20, min_count: num("#inMin") ?? 1,
+                 name: $("#inName").value.trim() || null };
+  if (body.lat === null || body.lng === null) { toast("请填写纬度和经度，或从照片文件夹读取", "warn"); return; }
+  btn.disabled = true;                       // until the job ends (one checklist at a time)
+  let r;
+  try { r = await api("POST", "/api/checklists/inat", body); }
+  catch (err) { btn.disabled = false; return; }    // api() has shown the error
+  $("#inReport").innerHTML = "";
+  PBI.trackJob($("#inJob"), r.job_id, { title: "从 iNaturalist 生成名录", doneToast: "已从 iNaturalist 生成名录",
+    onDone: job => {
+      const rep = job.result || {};
+      $("#inName").value = "";
+      $("#inReport").innerHTML = `<div class="notice ok">已生成“${esc(rep.name || rep.id || "")}”。</div>` + PBI.checklistReportHtml(rep);
+      loadList();
+      if (rep.id) prefetchGbif(rep, $("#inReport"));
+    },
+    onEnd: () => { btn.disabled = false; } });
+};
+
+// ---- list -----------------------------------------------------------------------------------
+async function loadList() {
+  try { const l = await api("GET", "/api/checklists", null, { quiet: true }); S.list = Array.isArray(l) ? l : []; }
+  catch (e) { $("#list").innerHTML = PBI.errorBox(e, "读取名录列表"); return; }
+  renderList();
+}
+
+function renderList() {
+  if (!S.list.length) {
+    $("#list").innerHTML = `<div class="empty"><b>还没有名录</b>在上面导入一个 txt / csv / xlsx 文件。不用名录也能识别。</div>`;
+    return;
+  }
+  $("#list").innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th>名称</th><th class="num">物种数</th><th>导入时间</th><th></th></tr></thead><tbody>${
+    S.list.map(c => `<tr data-id="${esc(c.id)}">
+      <td><b title="编号 ${esc(c.id)}">${esc(c.name)}</b> ${c.is_default ? `<span class="badge ok">默认</span>` : ""}</td>
+      <td class="num">${PBI.fmtNum(c.species)}</td>
+      <td>${esc(PBI.fmtTime(c.created))}</td>
+      <td class="act">
+        <button class="sm" data-act="view">查看</button>
+        <button class="sm" data-act="rename">改名</button>
+        ${c.is_default ? `<button class="sm" data-act="undefault">取消默认</button>` : `<button class="sm" data-act="default">设为默认</button>`}
+        <button class="sm" data-act="taxonclean" ${S.botai ? "" : `disabled title="需要先在设置里填 BotAI key"`}>用 TaxonClean 校对</button>
+        <button class="sm danger" data-act="delete">删除</button>
+      </td></tr>`).join("")}</tbody></table></div>
+    <p class="hint">“用 TaxonClean 校对”会把名录里的名字发给 BotAI 的 TaxonClean 服务，补全中文名、核对异名（实验性，需要 BotAI key）。</p>`;
+}
+
+$("#list").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const id = b.closest("tr").dataset.id;
+  const c = S.list.find(x => x.id === id);
+  if (!c) return;
+  const url = `/api/checklists/${encodeURIComponent(id)}`;
+  switch (b.dataset.act) {
+    case "view": await busy(b, () => openDetail(id)); break;
+    case "rename": {
+      const name = prompt("新的名录名称：", c.name);
+      if (name === null || !name.trim() || name.trim() === c.name) return;
+      await busy(b, async () => { await api("PATCH", url, { name: name.trim() }); toast("已改名", "ok"); await loadList(); });
+      break;
+    }
+    case "default":
+    case "undefault":
+      await busy(b, async () => {
+        await api("PATCH", url, { default: b.dataset.act === "default" });
+        toast(b.dataset.act === "default" ? `已把“${c.name}”设为默认名录` : "已取消默认名录", "ok");
+        await loadList();
+      });
+      break;
+    case "taxonclean":
+      await busy(b, async () => {
+        const r = await api("POST", `${url}/taxonclean`, {});
+        const box = document.createElement("div");
+        $("#tcJob").prepend(box);
+        PBI.trackJob(box, r.job_id, { title: `TaxonClean 校对：${c.name}`, doneToast: "TaxonClean 校对完成",
+          onDone: () => { loadList(); if (S.detail && S.detail.id === id) openDetail(id); } });
+      });
+      break;
+    case "delete":
+      if (!confirm(`删除名录“${c.name}”？\n\n已经识别过的批次不受影响（结果里保存了名录名称），以后新建批次不能再选它。`)) return;
+      await busy(b, async () => {
+        await api("DELETE", url);
+        toast("已删除名录");
+        if (S.detail && S.detail.id === id) { $("#detail").hidden = true; S.detail = null; }
+        await loadList();
+      });
+  }
+});
+$("#reload").onclick = () => loadList();
+
+// ---- detail ---------------------------------------------------------------------------------
+async function openDetail(id) {
+  let d;
+  try { d = await api("GET", `/api/checklists/${encodeURIComponent(id)}`, null, { quiet: true }); }
+  catch (e) { $("#detail").hidden = false; $("#dStats").innerHTML = PBI.errorBox(e, "读取名录"); $("#dTable").innerHTML = ""; return; }
+  S.detail = d; S.tab = "all"; S.q = ""; $("#clSearch").value = "";
+  $("#detail").hidden = false;
+  $("#dTitle").textContent = `名录内容：${d.name || id}`;
+  const st = d.stats || {};
+  $("#dStats").innerHTML = `<div class="stats">
+      <div class="stat"><b>${PBI.fmtNum(st.lines)}</b><span>行</span></div>
+      <div class="stat"><b>${PBI.fmtNum(st.species)}</b><span>个物种</span></div>
+      <div class="stat"><b>${PBI.fmtNum(st.synonyms)}</b><span>异名</span></div>
+      <div class="stat"><b>${PBI.fmtNum(st.cn_only)}</b><span>只有中文名</span></div>
+      <div class="stat"><b class="${st.unresolved ? "warn-text" : ""}">${PBI.fmtNum(st.unresolved)}</b><span>无法识别</span></div>
+      <div class="stat"><b>${PBI.fmtNum(st.duplicates)}</b><span>重复</span></div></div>
+    <p class="hint">来源文件 ${esc(d.source_file || "—")} · 编码 ${esc(d.encoding || "—")} · 导入于 ${esc(PBI.fmtTime(d.created))}</p>`;
+  renderDetail();
+  $("#detail").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function renderDetail() {
+  const d = S.detail;
+  if (!d) return;
+  const entries = Array.isArray(d.entries) ? d.entries : [];
+  const counts = {};
+  for (const e of entries) counts[e.status] = (counts[e.status] || 0) + 1;
+  const tabs = [["all", `全部 ${entries.length}`], ...Object.keys(STATUS_ZH).filter(k => counts[k]).map(k => [k, `${STATUS_ZH[k]} ${counts[k]}`])];
+  $("#dTabs").innerHTML = tabs.map(([k, l]) => `<button type="button" data-tab="${k}" class="${S.tab === k ? "on" : ""}">${esc(l)}</button>`).join("");
+  const q = S.q.toLowerCase();
+  const rows = entries.filter(e => (S.tab === "all" || e.status === S.tab) &&
+    (!q || [e.raw, e.sci, e.cn, e.accepted, e.family].some(v => String(v || "").toLowerCase().includes(q))));
+  $("#dTable").innerHTML = rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr>
+      <th class="num">行</th><th>原文</th><th>学名</th><th>中文名</th><th>现行名</th><th>科</th><th>状态</th></tr></thead><tbody>${
+    rows.slice(0, MAX_ROWS).map(e => `<tr>
+      <td class="num">${esc(e.line)}</td><td class="raw">${esc(e.raw)}</td><td><i>${esc(e.sci)}</i></td><td>${esc(e.cn)}</td>
+      <td>${e.accepted && e.accepted !== e.sci ? `<i>${esc(e.accepted)}</i>` : ""}</td><td>${esc(e.family)}</td>
+      <td class="st-${esc(e.status)}">${esc(STATUS_ZH[e.status] || e.status)}${e.resolved_by ? ` <span class="muted small">${esc(e.resolved_by)}</span>` : ""}</td>
+    </tr>`).join("")}</tbody></table></div>${rows.length > MAX_ROWS ? `<p class="hint">只显示前 ${MAX_ROWS} 条，共 ${PBI.fmtNum(rows.length)} 条；可以用搜索缩小范围。</p>` : ""}`
+    : `<p class="muted small">没有符合条件的条目。</p>`;
+}
+
+$("#dTabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-tab]");
+  if (!b) return;
+  S.tab = b.dataset.tab; renderDetail();
+});
+let searchT = null;
+$("#clSearch").addEventListener("input", () => { clearTimeout(searchT); searchT = setTimeout(() => { S.q = $("#clSearch").value.trim(); renderDetail(); }, 200); });
+$("#dClose").onclick = () => { $("#detail").hidden = true; S.detail = null; };
+
+loadList();
+})();
+</script>
+</body>
+</html>

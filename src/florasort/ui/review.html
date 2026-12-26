@@ -1,0 +1,2017 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>审核 · FloraSort</title>
+<!-- Ported from plant-id/review.html (SPEC 9): same routes, decisions format and shortcuts.
+     Additions: X-PBI header on writes, link back to the batch list, CSV export, "未校准" /
+     "名录外" / "待补跑" badges, graceful load errors, live reload while a batch is still running,
+     and the browser-mode heartbeat. Self-contained on purpose (no app.js / app.css). -->
+<style>
+  :root {
+    --bg: #f6f7f4; --card: #ffffff; --ink: #1d2320; --muted: #66706a; --line: #e2e6e0;
+    --accent: #2f7d4f; --accent-soft: #e3f1e8; --warn: #a86a12; --warn-soft: #fbf0dc;
+    --low: #a33b3b; --low-soft: #f8e4e4; --chip: #eef1ec;
+    --info: #2f5f8a; --info-soft: #e3edf6;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141816; --card: #1c211e; --ink: #e5ebe7; --muted: #95a29a; --line: #2c3430;
+      --accent: #6cc191; --accent-soft: #1f3a2a; --warn: #e3b25e; --warn-soft: #3a2f1b;
+      --low: #e08a8a; --low-soft: #3c2323; --chip: #252c28;
+      --info: #8fb8e0; --info-soft: #1d2a36;
+      color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: var(--head, 60px); }      /* what is scrolled to is not under the header */
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif; }
+  a { color: var(--accent); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line);
+           padding: 12px 20px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  header h1 { font-size: 17px; margin: 0; }
+  header .back { color: var(--ink); text-decoration: none; padding: 4px 10px 4px 6px; border-radius: 7px; }
+  header .back:hover { background: var(--chip); }
+  header .meta { color: var(--muted); font-size: 12.5px; flex: 1 1 48px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* gives way before the line breaks */
+  button, .filter { font: inherit; border: 1px solid var(--line); background: var(--card); color: var(--ink);
+                    border-radius: 7px; padding: 5px 11px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { button.primary { color: #0f1a13; } }
+  .filter { user-select: none; padding: 5px 9px; }
+  .filter.on { background: var(--accent-soft); border-color: var(--accent); }
+  .filter[hidden] { display: none; }
+  .tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #status { font-size: 12.5px; color: var(--muted); min-width: 44px; }
+  #status.bad { color: var(--low); font-weight: 600; }
+  main { max-width: 1280px; margin: 0 auto; padding: 16px 20px 80px; }
+  #banner, #job, #failed { max-width: 1280px; margin: 0 auto; padding: 0 20px; }
+  #banner:empty, #job:empty, #failed:empty { display: none; }
+  #failed ul { margin: 4px 0 6px; padding-left: 18px; max-height: 180px; overflow: auto; }
+  .notice { border-radius: 9px; padding: 9px 12px; margin: 12px 0 0; background: var(--chip); font-size: 13px; }
+  .notice.info { background: var(--info-soft); }
+  .notice.warn { background: var(--warn-soft); }
+  .notice.bad { background: var(--low-soft); color: var(--low); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; margin: 0 0 14px;
+          display: grid; grid-template-columns: minmax(220px, min(380px, 34%)) 1fr; overflow: clip; }
+  /* a group can have 30 photos: its candidates stay in sight while the photos scroll by */
+  .card > div:last-child { position: sticky; top: calc(var(--head, 60px) + 4px); align-self: start; }
+  .card.focus { outline: 2px solid var(--accent); }
+  .card.moved { grid-template-columns: minmax(220px, min(380px, 34%)) 1fr; opacity: .9; }
+  .moved-info { padding: 4px 14px 14px; font-size: 13px; color: var(--muted); word-break: break-all; }
+  .moved-info b { color: var(--ink); }
+  button.go { margin-left: auto; border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  button.clear { margin-left: auto; border-color: transparent; background: none; color: var(--muted); }
+  button.clear:hover { background: var(--chip); color: var(--ink); }
+  button.clear + .go { margin-left: 0; }
+  button.go:disabled { border-color: var(--line); color: var(--muted); font-weight: 400; cursor: default; opacity: 1; }
+  button.go:not(:disabled):hover { background: var(--accent); color: #fff; }
+  #toasts { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 25; display: flex; flex-direction: column;
+            gap: 8px; align-items: center; width: max-content; max-width: calc(100vw - 32px); pointer-events: none; }
+  #kept { display: flex; flex-direction: column; gap: 8px; align-items: center; max-height: 45vh; overflow: auto; pointer-events: auto; }
+  #kept:empty { display: none; }
+  /* in the large view the buttons are at the bottom: they must not be covered */
+  body:has(#lightbox.open) #toasts { bottom: auto; top: 16px; max-width: calc(100vw - 150px); }
+  .toast { display: flex; gap: 12px; align-items: center; background: var(--ink); color: var(--bg); padding: 9px 14px; pointer-events: auto;
+           border-radius: 9px; box-shadow: 0 6px 20px rgba(0,0,0,.25); font-size: 13.5px; word-break: break-all; }
+  #toast:not(.show) { display: none; }
+  .toast.error { background: var(--low); color: #fff; }
+  @media (prefers-color-scheme: dark) { button.go:not(:disabled):hover, .toast.error { color: #0f1a13; } }
+  .toast button { background: transparent; color: inherit; border-color: currentColor; padding: 2px 10px; white-space: nowrap; }
+  .toast button[hidden] { display: none; }
+  .photos { padding: 12px; border-right: 1px solid var(--line); display: grid; gap: 8px;
+            grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); align-content: start; }
+  .photos.many { grid-template-columns: repeat(auto-fill, minmax(80px, 1fr)); }
+  .photos.many .when { display: none; }
+  .photos.many .ph-del { width: 20px; height: 20px; top: 3px; right: 3px; }
+  .ph { position: relative; }
+  .ph img { width: 100%; aspect-ratio: 4/3; object-fit: cover; border-radius: 7px; cursor: zoom-in; display: block;
+            background: var(--chip); }
+  .ph-foot { display: flex; gap: 6px; align-items: center; margin-top: 3px; font-size: 11.5px; color: var(--muted); }
+  .ph-out { font-size: 11.5px; line-height: 1.4; padding: 1px 6px; border-radius: 5px; color: var(--muted); white-space: nowrap; }
+  .ph-out:hover, .ph-out:focus-visible { border-color: var(--warn); color: var(--warn); }
+  .ph-del { position: absolute; top: 5px; right: 5px; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px;
+            display: grid; place-items: center; background: rgba(0,0,0,.45); color: #fff; }
+  .ph-del:hover, .ph-del:focus-visible { background: #b3261e; }
+  .ph-del svg { width: 15px; height: 15px; }
+  .aside { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  .aside h2 { font-size: 15px; margin: 0 0 4px; }
+  .aside-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0; }
+  .aside-grid { display: grid; gap: 14px 12px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+  .as-ph { position: relative; border: 1px solid var(--line); border-radius: 9px; padding: 6px; }
+  .as-ph.sel { border-color: var(--accent); background: var(--accent-soft); }
+  .as-ph img { width: 100%; aspect-ratio: 4/3; object-fit: cover; border-radius: 6px; cursor: zoom-in; display: block; background: var(--chip); }
+  .as-ph .ph-del { top: 11px; right: 11px; }
+  .as-ph label { display: flex; gap: 6px; align-items: center; font-size: 12px; margin: 6px 0 4px; cursor: pointer; }
+  .as-ph .acts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .as-ph .acts button { font-size: 12px; padding: 2px 8px; }
+  #pick { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); padding: 0;
+          width: min(620px, calc(100vw - 32px)); max-height: min(720px, calc(100vh - 48px)); overflow: hidden; }
+  #pick[open] { display: flex; flex-direction: column; }
+  #pick::backdrop { background: rgba(0,0,0,.45); }
+  .pick-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+  .pick-head input { flex: 1; min-width: 160px; font: inherit; padding: 5px 9px; border: 1px solid var(--line); border-radius: 7px;
+                     background: var(--bg); color: var(--ink); }
+  .pick-list { overflow: auto; padding: 8px; display: grid; gap: 4px; align-content: start; }
+  .pick-list button { display: flex; gap: 10px; align-items: center; text-align: left; border-color: transparent; padding: 6px 8px; }
+  .pick-list button:hover, .pick-list button:focus-visible { background: var(--chip); }
+  .pick-list img { width: 60px; height: 45px; object-fit: cover; border-radius: 5px; background: var(--chip); flex: none; }
+  .pick-list small { color: var(--muted); display: block; }
+  .pick-list button.on { background: var(--accent-soft); border-color: var(--accent); }
+  .pick-list h3 { font-size: 12.5px; font-weight: 600; color: var(--muted); margin: 6px 8px 2px; }
+  .pick-photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; padding: 0 4px 6px; }
+  .pick-photos button { flex-direction: column; gap: 2px; padding: 4px; }
+  .pick-photos img { width: 100%; height: auto; aspect-ratio: 4/3; }
+  .head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: baseline; padding: 12px 14px 4px; }
+  .head b { font-size: 15px; }
+  .badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+  .conf-高 { background: var(--accent-soft); color: var(--accent); }
+  .conf-中 { background: var(--warn-soft); color: var(--warn); }
+  .conf-低 { background: var(--low-soft); color: var(--low); }
+  .badge.uncal { background: var(--chip); color: var(--muted); border: 1px dashed var(--muted); cursor: help; }
+  .badge.pend { background: var(--info-soft); color: var(--info); cursor: help; }
+  button.badge { border: 0; font: inherit; font-size: 12px; cursor: pointer; }
+  button.badge:hover { text-decoration: underline; }
+  .badge.llm { background: var(--chip); color: var(--accent); border: 1px solid var(--accent); cursor: help; }
+  .badge.llm.dissent { color: var(--low); border-color: var(--low); }
+  .llm-note { font-size: 12.5px; color: var(--muted); padding: 0 14px 4px; }
+  .llm-note i { color: var(--text, inherit); }
+  .tag-out { font-size: 11.5px; padding: 0 6px; border-radius: 5px; margin-left: 6px; background: var(--warn-soft);
+             color: var(--warn); font-weight: 600; cursor: help; white-space: nowrap; }
+  .err { color: var(--low); font-size: 12px; padding: 0 14px; }
+  .cands { padding: 4px 8px 10px; }
+  .cand { display: grid; grid-template-columns: 26px 1fr auto; gap: 6px 10px; padding: 8px 6px;
+          border-radius: 8px; border: 1px solid transparent; cursor: pointer; }
+  .cand:hover { background: var(--chip); }
+  .cand.sel { border-color: var(--accent); background: var(--accent-soft); }
+  .cand input { margin-top: 4px; }
+  /* the number keys act on the current group only: only there the candidates show their number */
+  .cand kbd { display: block; width: 19px; margin-top: 3px; text-align: center; font-family: inherit; font-size: 11.5px; font-weight: 600; line-height: 1.3; color: var(--accent);
+              visibility: hidden; user-select: none; }
+  .card.focus .cand kbd { visibility: visible; }
+  .nm i { font-size: 14.5px; }
+  .nm .cn { font-weight: 600; margin-left: 6px; }
+  .nm .fam, .nm .alias { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  .nm .fam { display: inline-block; }
+  .ev { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+  .chip { background: var(--chip); border-radius: 5px; padding: 0 6px; font-size: 11.5px; color: var(--muted); }
+  .chip.top { color: var(--accent); font-weight: 600; }
+  .refs { display: flex; gap: 4px; align-items: start; }
+  .refs img { width: 64px; height: 48px; object-fit: cover; border-radius: 5px; cursor: zoom-in; background: var(--chip); }
+  .share { width: 54px; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
+  .other { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 6px 4px; }
+  .other label { display: flex; gap: 10px; align-items: center; white-space: nowrap; }
+  .other input[type=radio] { margin: 0 3px 0 5px; }
+  .other label[hidden] { display: none; }
+  .other input[type=text] { flex: 1 1 240px; min-width: 0; max-width: 460px; font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px;
+                            background: var(--bg); color: var(--ink); }
+  .other input[type=text]:focus { border-color: var(--accent); outline: 1px solid var(--accent); }
+  .other-note { flex-basis: 100%; padding-left: 6px; color: var(--warn); font-size: 12.5px; }
+  .other-note:empty { display: none; }
+  .other .skip { margin-left: auto; color: var(--muted); font-size: 13px; }
+  .other .skip input { margin-right: 0; }
+  #names { position: fixed; z-index: 26; display: none; min-width: 300px; max-width: 460px; padding: 4px; background: var(--card);
+           border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 8px 26px rgba(0,0,0,.2); font-size: 13px; }
+  #names.show { display: block; }
+  #names small { display: block; color: var(--muted); padding: 3px 8px; }
+  #names button { display: flex; gap: 8px; width: 100%; text-align: left; border-color: transparent; background: transparent; padding: 5px 8px; }
+  #names button:hover, #names button.on { background: var(--accent-soft); }
+  #names button span { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .ph-add { display: grid; place-items: center; width: 100%; aspect-ratio: 4/3; border: 1px dashed var(--line); border-radius: 7px;
+            background: transparent; color: var(--muted); font-size: 20px; padding: 0; }
+  .ph-add:hover, .ph-add:focus-visible { border-color: var(--accent); color: var(--accent); }
+  details.keys { position: relative; font-size: 13px; color: var(--muted); }
+  details.keys summary { cursor: pointer; list-style: none; padding: 5px 4px; }
+  details.keys summary::-webkit-details-marker { display: none; }
+  details.keys div { position: absolute; right: 0; top: 34px; z-index: 6; width: max-content; padding: 10px 14px; line-height: 1.9; color: var(--ink);
+                     background: var(--card); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 8px 26px rgba(0,0,0,.2); }
+  details.menu summary { border: 1px solid var(--line); border-radius: 7px; background: var(--card); color: var(--ink); padding: 5px 11px; font-size: 14px; }
+  details.menu div { left: 0; right: auto; padding: 4px; line-height: 1.5; }
+  details.menu div button { display: block; width: 100%; border-color: transparent; background: transparent; text-align: left; }
+  details.menu div button:hover { background: var(--chip); }
+  details.menu small { display: block; color: var(--muted); font-size: 12px; }
+  details.keys div > small { color: var(--muted); }
+  details.keys kbd { display: inline-block; min-width: 76px; margin-right: 8px; padding: 0 6px; border-radius: 5px; background: var(--chip); font: inherit; text-align: center; }
+  html { touch-action: pan-x pan-y; }       /* in a browser: a page zoomed with two fingers could not be brought back in the large view */
+  #lightbox { position: fixed; inset: 0; overflow: hidden; touch-action: none; background: rgba(0,0,0,.88); display: none; align-items: center;
+              justify-content: center; z-index: 20; }
+  #lightbox.open { display: flex; }
+  #lightbox figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  #lightbox img { max-width: 88vw; max-height: 84vh; border-radius: 6px; cursor: pointer; background: #111; transform-origin: 0 0; user-select: none; }
+  #lightbox figcaption { position: relative; z-index: 1; color: #e8ece9; font-size: 13px; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; align-items: center; padding: 4px 12px; border-radius: 9px; }
+  #lightbox.zoomed img { cursor: grab; border-radius: 0; }
+  #lightbox.zoomed.dragging img { cursor: grabbing; }
+  #lightbox.zoomed figcaption { background: rgba(0,0,0,.65); }
+  #lightbox.zoomed .lb-btn { background: rgba(0,0,0,.55); }
+  .lb-zoom { display: inline-flex; align-items: center; }
+  .lb-zoom button { background: transparent; color: #e8ece9; border-color: transparent; padding: 2px 9px; }
+  .lb-zoom button:hover { background: rgba(255,255,255,.2); }
+  .lb-zoom [data-z="0"] { min-width: 52px; padding: 2px 4px; font-variant-numeric: tabular-nums; }
+  .lb-out { background: transparent; color: #e8ece9; border-color: #e8ece9; padding: 2px 10px; }
+  .lb-out:hover { background: rgba(255,255,255,.2); }
+  .lb-out[hidden] { display: none; }
+  .lb-del { background: transparent; color: #ffb4ab; border-color: #ffb4ab; padding: 2px 10px; }
+  .lb-del:hover { background: #b3261e; border-color: #b3261e; color: #fff; }
+  .lb-del[hidden] { display: none; }
+  .lb-btn { position: fixed; z-index: 1; background: rgba(255,255,255,.12); color: #fff; border: 0; border-radius: 999px;
+            width: 46px; height: 46px; font-size: 26px; line-height: 46px; padding: 0; cursor: pointer; }
+  .lb-btn:hover { background: rgba(255,255,255,.25); }
+  .lb-prev { left: 16px; top: 50%; transform: translateY(-50%); }
+  .lb-next { right: 16px; top: 50%; transform: translateY(-50%); }
+  .lb-close { right: 16px; top: 16px; font-size: 22px; }
+  .lb-btn[hidden] { display: none; }
+  .ref { position: relative; display: block; }
+  .ref em { position: absolute; left: 3px; bottom: 3px; font-style: normal; font-size: 10px; line-height: 1;
+            background: rgba(0,0,0,.6); color: #fff; padding: 2px 4px; border-radius: 3px; pointer-events: none; }
+  details.srcs { margin: 0 14px 6px; font-size: 12.5px; color: var(--muted); }
+  details.srcs summary { cursor: pointer; }
+  .srcgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 6px 14px; margin-top: 6px; }
+  .srcgrid ol { margin: 2px 0 0; padding-left: 18px; }
+  .srcgrid li { cursor: pointer; }
+  .srcgrid li:hover { color: var(--ink); }
+  .srcgrid b { color: var(--ink); font-weight: 600; }
+  .help { color: var(--muted); font-size: 12px; }
+  .empty { color: var(--muted); padding: 30px 0; text-align: center; }
+  @media (max-width: 1000px) { .refs img { width: 52px; height: 39px; } .share { width: 38px; } }
+  @media (max-width: 760px) {
+    .card, .card.moved { grid-template-columns: 1fr; }
+    .card > div:last-child { position: static; }
+    .photos { border-right: 0; border-bottom: 1px solid var(--line); }
+    header { padding: 10px 16px; } main { padding: 12px 16px 80px; } #banner, #job, #failed { padding: 0 16px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <a class="back" href="/" title="回到 FloraSort 的批次列表">← 批次列表</a>
+  <h1>审核</h1>
+  <span class="meta" id="meta"></span>
+  <span class="tools">
+    <span class="filter on" data-f="todo">待处理</span>
+    <span class="filter" data-f="unchosen">未选</span>
+    <span class="filter" data-f="低">低置信</span>
+    <span class="filter" data-f="pending" hidden title="额度用完等原因，还有来源没查的组。可在批次页补跑">待补跑</span>
+    <span class="filter" data-f="moved">已移动</span>
+    <span class="filter" data-f="aside" hidden title="从各组移出的照片">未分组</span>
+  </span>
+  <span class="tools">
+    <button id="acceptHigh" title="高置信、还没选的组都选第一个候选（只选种，不移动照片）。LLM 有异议的组除外">采纳高置信</button>
+    <button id="moveChosen" class="primary" title="把已选好种的组一次移进物种文件夹（会先确认）">移动已选</button>
+    <details class="keys menu"><summary>导出 ▾</summary><div>
+      <button id="exportGroups" data-kind="groups">组表<small>每组的结果和审核决定（CSV）</small></button>
+      <button id="exportSpecies" data-kind="species">物种名录<small>已选定的物种汇总（CSV）</small></button></div></details>
+  </span>
+  <details class="keys"><summary>快捷键</summary><div><span id="keyCands"><kbd>1–9</kbd>选候选<br></span><kbd>0</kbd>手动输入名称，按 Enter 到下一组<br><kbd>S</kbd>跳过<br><kbd>Enter</kbd>确认移动<br><kbd>Backspace</kbd>取消选择<br><kbd>J / K</kbd>下一组 / 上一组<br><small>作用于绿框里的组，鼠标移到哪组就是哪组</small><br><kbd>← →</kbd>大图翻页，放大后是移动<br><kbd>＋ － 0</kbd>大图放大、缩小、还原（或用滚轮）<br><kbd>Delete</kbd>删除大图里的照片</div></details>
+  <span id="status" role="status"></span>
+  <button id="save" hidden>重试保存</button>
+</header>
+<div id="banner"></div>
+<div id="job"></div>
+<div id="failed"></div>
+<main id="list"><p class="empty">正在加载识别结果…</p></main>
+<div id="toasts"><div id="kept" role="alert"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"><span></span><button type="button" class="t-also"></button><button type="button" class="t-act">撤销</button><button type="button" class="t-x" title="关闭">×</button></div></div>
+<dialog id="pick" aria-label="归入哪一组">
+  <div class="pick-head"><b></b><input type="search" placeholder="组号、学名或中文名" spellcheck="false"><button type="button" class="pick-x">取消</button><button type="button" class="primary pick-ok">添加</button></div>
+  <div class="pick-list"></div>
+</dialog>
+<div id="names" role="listbox"></div>
+<div id="lightbox" role="dialog" aria-label="查看大图">
+  <button class="lb-btn lb-prev" title="上一张（←）">‹</button>
+  <figure><img alt="" draggable="false"><figcaption><span class="lb-cap"></span><span class="lb-zoom"><button type="button" data-z="-1" title="缩小（－）">－</button><button type="button" data-z="0" title="回到整张（0）">1×</button><button type="button" data-z="1" title="放大（＋）。也可以用滚轮、触摸板或双指缩放，放大后拖动照片">＋</button></span><button type="button" class="lb-out" title="不属于这一组" hidden>移出</button><button type="button" class="lb-del" title="删除这张照片（Delete 键）" hidden>删除这张</button></figcaption></figure>
+  <button class="lb-btn lb-next" title="下一张（→）">›</button>
+  <button class="lb-btn lb-close" title="关闭（Esc）">×</button>
+</div>
+<script>
+"use strict";
+const state = { data: null, dec: {}, filter: "todo", focus: 0, dirty: false, srcOpen: false,
+                loaded: false, renderPending: false, sig: "", rec: "" };        // rec: which record this page shows
+const BATCH_ID = (() => {
+  const m = location.pathname.match(/^\/b\/([^/]+)/);
+  try { return m ? decodeURIComponent(m[1]) : ""; } catch (e) { return m ? m[1] : ""; }
+})();
+const LIVE_RELOAD_MS = 15000;
+try { state.srcOpen = localStorage.getItem("srcOpen") === "1"; } catch (e) {}
+document.addEventListener("toggle", e => {
+  if (!e.target.matches?.("details.srcs")) return;
+  state.srcOpen = e.target.open;
+  try { localStorage.setItem("srcOpen", state.srcOpen ? "1" : "0"); } catch (err) {}
+}, true);
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const modelName = id => id === "bioclip-1" ? "BioCLIP（2024）" : String(id || "").replace(/^bioclip-(?=\d)/, "BioCLIP ");      // as in app.js
+const HTTP_MSG = { 401: "会话已失效：请从 FloraSort 程序重新打开审核页", 403: "请求被拒绝", 404: "找不到该批次或接口",
+                   500: "程序内部错误，详情见日志", 503: "该组件暂不可用" };
+
+// ---- HTTP: every write carries X-PBI: 1 (the server's CSRF guard) -----------------------
+async function api(method, path, body, extra) {
+  const init = { ...(extra || {}), method, headers: { "Accept": "application/json" }, credentials: "same-origin", cache: "no-store" };
+  if (method !== "GET" && method !== "HEAD") { init.headers["X-PBI"] = "1"; init.headers["X-PBI-Record"] = state.rec; }
+  if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
+  let r;
+  try { r = await fetch(path, init); }
+  catch (e) { throw new Error("无法连接到 FloraSort（程序可能已经退出）"); }
+  let data = null;
+  try { data = await r.json(); } catch (e) { data = null; }
+  if (!r.ok) {
+    const err = data && data.error;
+    throw new Error((err && (err.message || (typeof err === "string" ? err : ""))) || HTTP_MSG[r.status] || `HTTP ${r.status}`);
+  }
+  return data ?? {};
+}
+// The single POST helper of the old page (save / apply / undo answer 200 + {"ok":false,"error"} on failure).
+function post(path, body, extra) { return api("POST", path, body, extra); }
+function get(path) { return api("GET", path); }
+
+function normalize(d) {
+  d.groups = Array.isArray(d.groups) ? d.groups : [];
+  d.sources = Array.isArray(d.sources) ? d.sources : [];
+  for (const g of d.groups) {
+    g.photos = Array.isArray(g.photos) ? g.photos : [];
+    g.candidates = Array.isArray(g.candidates) ? g.candidates : [];
+    for (const p of g.photos) { p.time = p.time || ""; p.path = p.path || ""; }
+    for (const c of g.candidates) {
+      c.aliases = Array.isArray(c.aliases) ? c.aliases : [];
+      c.evidence = c.evidence && typeof c.evidence === "object" ? c.evidence : {};
+      c.related = Array.isArray(c.related) ? c.related : [];
+      c.sci = c.sci || ""; c.cn = c.cn || ""; c.target = c.target || "";
+      c.share = Number.isFinite(+c.share) ? +c.share : 0;
+    }
+  }
+  return d;
+}
+
+function showLoadError(msg) {
+  $("#list").innerHTML = `<div class="notice bad"><b>读取识别结果失败：</b>${esc(msg)}<br>
+    <span class="help">可以 <a href="" onclick="location.reload();return false">重新加载</a>，或 <a href="/">回到批次列表</a>。</span></div>`;
+  setStatus("");
+}
+
+async function load() {
+  try { await loadOnce(); }
+  finally {                            // a failed live reload must not end the live reloads
+    if (state.loaded ? state.data.incomplete : state.waiting) setTimeout(load, LIVE_RELOAD_MS);
+  }
+}
+
+async function loadOnce(again = 3) {
+  state.waiting = false;
+  let r;
+  try { r = await fetch("results.json", { cache: "no-store", credentials: "same-origin" }); }
+  catch (e) { if (!state.loaded) showLoadError("无法连接到 FloraSort（程序可能已经退出）"); return; }
+  if (r.status === 404 && !state.loaded) {
+    $("#list").innerHTML = `<p class="empty">还没有识别结果。识别开始后每完成 10 组保存一次，这里每 15 秒自动刷新。</p>`;
+    state.waiting = true;
+    return;
+  }
+  if (!r.ok) {
+    if (state.loaded) return;   // keep showing what we have during a live reload
+    showLoadError(HTTP_MSG[r.status] || `HTTP ${r.status}`);
+    return;
+  }
+  let data;
+  try { data = await r.json(); } catch (e) { if (!state.loaded) showLoadError("results.json 不是有效的 JSON"); return; }
+  if (!data || typeof data !== "object") { if (!state.loaded) showLoadError("results.json 内容为空"); return; }
+  data = normalize(data);
+  const first = !state.loaded;
+  const sig = `${data.updated || ""}|${data.groups.length}|${data.incomplete ? 1 : 0}`;
+  const changed = sig !== state.sig;
+  // First load, or new results while nothing waits to be saved: take the server's decisions
+  // (a finished run has remapped the choices there).
+  if (first || (changed && !state.dirty)) {
+    // Only 404 means "none yet". Anything else must not pass for it: the next autosave would
+    // replace the earlier choices on disk with an empty set.
+    let dj = null, rec = "";
+    try {
+      const rd = await fetch("decisions.json", { cache: "no-store", credentials: "same-origin" });
+      rec = rd.headers.get("X-PBI-Record") || "";
+      dj = rd.ok ? await rd.json() : rd.status === 404 ? {} : null;
+    } catch (e) {}
+    // An import has put another record in place between the two answers: its choices belong to other groups.
+    if (rec !== (r.headers.get("X-PBI-Record") || "")) { if (again) return loadOnce(again - 1); dj = null; }
+    if (!dj || typeof dj !== "object") {
+      if (first) showLoadError("暂时读不到已保存的审核决定");
+      return;
+    }
+    if (first || !state.dirty) { state.dec = dj; state.rec = rec; }
+  }
+  state.data = data; state.sig = sig; state.loaded = true;
+  const remapped = remapChoices();
+  if (first || changed || remapped) { renderMeta(); renderBanner(); safeRender(); }
+  if (first) { await resume(); findJob(); }
+  if (remapped) markDirty();
+}
+
+// ---- continue where the user left off -------------------------------------------------
+// The group at the top of the window is remembered on the server (localStorage would be lost: the
+// port changes with every start). Coming back, the page scrolls to it, or to the next group that is
+// still in the list when it has been moved meanwhile.
+const pos = { gid: null, filter: "todo", sent: "", t: 0, ready: false };
+const headerBottom = () => $("header").getBoundingClientRect().bottom;
+const noteHeader = () => document.documentElement.style.setProperty("--head", `${Math.round(headerBottom())}px`);
+function currentGid() {
+  const top = headerBottom() + 24;
+  const cards = [...document.querySelectorAll(".card")];
+  const c = cards.find(x => x.getBoundingClientRect().bottom > top);
+  return c ? c.dataset.id : null;
+}
+function sendPosition(keepalive = false) {
+  clearTimeout(pos.t); pos.t = 0;
+  if (!pos.ready || !pos.gid) return;
+  const key = `${pos.gid}|${pos.filter}`;
+  if (key === pos.sent) return;
+  pos.sent = key;
+  return post("position", { gid: pos.gid, filter: pos.filter }, { keepalive }).catch(() => { pos.sent = ""; });
+}
+function notePosition(gid = currentGid()) {
+  if (!pos.ready || !gid || state.filter === "moved" || state.filter === "aside") return;
+  pos.gid = String(gid); pos.filter = state.filter;
+  clearTimeout(pos.t); pos.t = setTimeout(sendPosition, 600);
+}
+/** Index of the group in the list shown now, or of the next listed one after it; -1 = neither. */
+function indexFrom(gid) {
+  const order = state.data.groups.map(g => String(g.id));
+  const at = order.indexOf(String(gid));
+  return at < 0 ? -1 : [...document.querySelectorAll(".card")].findIndex(c => order.indexOf(c.dataset.id) >= at);
+}
+function focusCard(i) {
+  state.focus = i;
+  document.querySelectorAll(".card").forEach((c, k) => c.classList.toggle("focus", k === i));
+}
+/** The keyboard acts on the focused group. The wheel has brought another group under the mouse, or the focused one
+ * has been scrolled out of the window: move the focus there / to the group at the top; true when it moved. */
+function followScroll() {
+  const cards = [...document.querySelectorAll(".card")];
+  const c = cards[Math.min(state.focus, cards.length - 1)], wheel = mouse.wheel;
+  mouse.wheel = false;
+  if (!c) return false;
+  let i = wheel ? cards.indexOf(document.elementFromPoint(mouse.x, mouse.y)?.closest(".card")) : -1;
+  if (i < 0) {
+    const r = c.getBoundingClientRect();
+    if (r.bottom > headerBottom() + 24 && r.top < innerHeight - 24) return false;
+    i = cards.findIndex(x => x.dataset.id === currentGid());
+  }
+  if (i < 0 || i === state.focus) return false;
+  focusCard(i); letGo(cards[i]);
+  return true;
+}
+/** The group the mouse is moved to, or clicked in, is the focused one. After a key the mouse has to be moved on purpose
+ * (a bump of the desk does not count), and a page that scrolls under a resting mouse changes nothing. */
+const mouse = { x: null, y: 0, on: false, wheel: false };         // on: false = a key was used last, x / y: where the mouse was then
+const typingInCard = () => !!document.activeElement?.matches?.("#list input[type=text]");
+function focusAt(target) {
+  const card = target?.closest?.(".card");
+  if (!card) return;
+  letGo(card);
+  if (!card.classList.contains("focus")) focusCard([...document.querySelectorAll(".card")].indexOf(card));
+}
+/** A button or line clicked in another card still has the focus: it would get Enter, and coming back to the window
+ * would make its card the current one. */
+function letGo(card) {
+  const a = document.activeElement, its = a?.closest?.(".card");
+  if (card && its && its !== card && !typingInCard()) a.blur();
+}
+document.addEventListener("pointermove", e => {
+  if (mouse.x === null) Object.assign(mouse, { x: e.clientX, y: e.clientY });       // the page has just been opened under it
+  if (e.clientX === mouse.x && e.clientY === mouse.y) return;                       // the page moved, not the mouse
+  if (!mouse.on && Math.hypot(e.clientX - mouse.x, e.clientY - mouse.y) < 8) return;
+  Object.assign(mouse, { x: e.clientX, y: e.clientY, on: true });
+  if (!state.pressed && !lb.open && !typingInCard()) focusAt(e.target);
+}, { passive: true });
+document.addEventListener("wheel", e => {
+  if (e.ctrlKey || lb.open || e.target.closest?.("dialog, #names")) return;
+  Object.assign(mouse, { x: e.clientX, y: e.clientY, on: true, wheel: !typingInCard() });
+  clearTimeout(scrollT); scrollT = setTimeout(followScroll, 150);                    // also when there is nothing left to scroll
+}, { passive: true });
+for (const ev of ["pointerdown", "focusin"]) document.addEventListener(ev, e => { if (!lb.open) focusAt(e.target); }, true);
+function scrollToCard(card, behavior = "auto") {
+  window.scrollTo({ top: Math.max(0, window.scrollY + card.getBoundingClientRect().top - headerBottom() - 10), behavior });
+}
+async function resume() {
+  let p = {};
+  try { p = await get("position"); } catch (e) {}
+  const btn = [...document.querySelectorAll(".filter")].find(x => x.dataset.f === p.filter);
+  if (btn && !btn.hidden && !["todo", "moved", "aside"].includes(p.filter)) {
+    document.querySelectorAll(".filter").forEach(x => x.classList.toggle("on", x === btn));
+    state.filter = p.filter; render();
+  }
+  if (p.gid) {
+    const cards = [...document.querySelectorAll(".card")];
+    const i = indexFrom(p.gid);
+    if (i > 0) {
+      focusCard(i);
+      scrollToCard(cards[i]);
+      const same = cards[i].dataset.id === String(p.gid);
+      toast(same ? `已回到上次看到的 #${p.gid}` : `上次看到 #${p.gid}（已处理），从下一组 #${cards[i].dataset.id} 继续`, { action: { label: "从头开始", fn: () => {
+        state.focus = 0; render(); window.scrollTo({ top: 0 }); notePosition(cards[0] && cards[0].dataset.id); } } });
+    }
+  }
+  pos.ready = true;
+}
+let scrollT = 0;
+window.addEventListener("scroll", () => {
+  notePosition();
+  clearTimeout(scrollT); scrollT = setTimeout(followScroll, 150);
+}, { passive: true });
+window.addEventListener("pagehide", () => sendPosition(true));
+new ResizeObserver(noteHeader).observe($("header"));
+// opening a list in the candidate column can move the column up (it ends with its card): keep the
+// clicked line under the mouse, or a double click would choose the species that slides under it
+document.addEventListener("click", e => {
+  const line = e.target.closest?.(".card summary"); if (!line) return;
+  const top = line.getBoundingClientRect().top;
+  requestAnimationFrame(() => window.scrollBy(0, line.getBoundingClientRect().top - top));
+});
+document.addEventListener("click", e => document.querySelectorAll("details.keys[open]").forEach(d => { if (!d.contains(e.target) || e.target.closest("button")) d.open = false; }));
+document.addEventListener("toggle", e => {          // a menu near the edge of the window stays inside it
+  if (!e.target.matches?.("details.keys[open]")) return;
+  const box = $("div", e.target); box.style.transform = "";
+  const r = box.getBoundingClientRect(), w = document.documentElement.clientWidth - 8, dx = r.right > w ? w - r.right : r.left < 8 ? 8 - r.left : 0;
+  if (dx) box.style.transform = `translateX(${dx}px)`;
+}, true);
+document.addEventListener("visibilitychange", () => { if (document.hidden) sendPosition(true); });
+
+// Choices are stored by position (cand:N), and a run can re-rank a group's candidates while the
+// page is open (Bot.CLIP 补查, 更新候选). Point every unmoved choice at the same species again, by
+// name, so the highlighted candidate and the confirm dialog match the species that will be moved.
+const sameName = (c, sci) => !!sci && (c.sci === sci || c.accepted === sci || (c.aliases || []).includes(sci));
+function remapChoices() {
+  let changed = false;
+  for (const g of state.data.groups) {
+    const d = state.dec[g.id];
+    if (!d || d.applied || !String(d.choice || "").startsWith("cand:") || !d.sci) continue;
+    const i = +d.choice.slice(5);
+    if (g.candidates[i] && sameName(g.candidates[i], d.sci)) {
+      const c = g.candidates[i];     // chosen before its Chinese name was filled in or tidied
+      if (c.cn && c.cn !== d.cn) { Object.assign(d, { cn: c.cn, target: c.target }); changed = true; }
+      continue;
+    }
+    const j = g.candidates.findIndex(c => sameName(c, d.sci));
+    if (j >= 0) Object.assign(d, { choice: "cand:" + j, target: g.candidates[j].target, cn: g.candidates[j].cn || d.cn });
+    else Object.assign(d, { choice: "other", target: "", auto: d.cn || "" });   // keeps sci / cn: still the same species
+    changed = true;
+  }
+  return changed;
+}
+
+function renderMeta() {
+  const d = state.data, s = d.settings || {};
+  const cl = s.checklist_name || leaf(d.checklist || "");
+  $("#meta").textContent = `${leaf((d.folder || "").replace(/[\\/]+$/, ""))} · ${d.groups.filter(g => !isGone(g)).length} 组`;
+  $("#meta").title = [d.folder, onlyGroups() && !d.sources.length ? "仅分组" : "", d.sources.length ? `来源：${d.sources.join(" / ")}` : "", d.project && d.project !== "none" ? `Pl@ntNet 范围：${{ "k-china": "中国（k-china）", all: "全球（all）" }[d.project] || d.project}` : "",
+    cl ? `名录：${cl.replace(/\.(txt|csv|tsv|xlsx)$/i, "")}` : "", s.model_id ? `模型：${modelName(s.model_id)}` : ""].filter(Boolean).join("\n");
+  document.title = `审核 ${d.folder ? leaf(d.folder) : BATCH_ID} · FloraSort`;
+}
+
+const SRC_ZH = { plantnet: "Pl@ntNet", baidu: "百度", botclip: "Bot.CLIP", llm: "LLM 复核" };
+/** Baidu is switched off for this batch or has no keys: nothing is said about what it did not answer. */
+const baiduOff = () => ((state.data.settings || {}).use_baidu ?? state.baidu?.enabled) === false || state.baidu?.configured === false;
+function pendingOf(g) {
+  const st = g.status || {};
+  if (state.dec[g.id]?.applied || isGone(g)) return [];    // confirmed or deleted: nothing to wait for
+  return Object.keys(SRC_ZH).filter(k => st[k] === "pending" && !(k === "baidu" && baiduOff()));
+}
+
+function renderBanner() {
+  const d = state.data, out = [];
+  if (d.incomplete) out.push(`<div class="notice info">${onlyGroups() && !d.identify_left ? "分组" : "识别"}还没有完成，先显示已保存的 ${d.groups.filter(g => !isGone(g)).length} 组，新结果会自动载入。进度见<a href="/">批次页</a>。</div>`);
+  const waiting = d.groups.map(pendingOf).filter(x => x.length);
+  const by = Object.keys(SRC_ZH).map(k => [k, waiting.filter(x => x.includes(k)).length]).filter(([, n]) => n);
+  if (waiting.length) out.push(`<div class="notice warn">${waiting.length} 组待补跑（${by.map(([k, n]) => `${SRC_ZH[k].replace(" 复核", "")} ${n}`).join("，")}）。可以先审核，之后在<a href="/">批次页</a>补跑。</div>`);
+  $("#banner").innerHTML = out.join("");
+  $('.filter[data-f="pending"]').hidden = !waiting.length && state.filter !== "pending";
+}
+
+// Which photos a group has: those it was made with and those put in (dec.added), without the deleted ones
+// and those taken out ("不是这株", dec.exclude). The server owns these lists (batches.py members).
+const normP = p => String(p || "").replace(/\//g, "\\").toLowerCase();
+const allPhotos = g => g.photos.concat(state.dec[g.id]?.added || []);
+const inList = (list, p) => (list || []).some(x => normP(x) === normP(p));
+const groupOf = id => state.data.groups.find(x => String(x.id) === String(id));
+const OWNED = ["deleted", "deleted_fp", "exclude", "added", "gone", "applied", "moved", "in_place", "raw"];
+/** The server's facts about photos after an action; choices that are not saved yet stay as they are. */
+function takeServer(decs) {
+  for (const id of new Set([...Object.keys(decs || {}), ...Object.keys(state.dec)])) {
+    const s = decs[id] || {}, cur = state.dec[id] = state.dec[id] || {};
+    for (const k of OWNED) if (k in s) cur[k] = s[k]; else delete cur[k];
+    if (s.applied) Object.assign(cur, { choice: s.choice, sci: s.sci, cn: s.cn });
+  }
+}
+/** Path -> the last group made with this photo: where it is booked as deleted or taken out. */
+function homes() {
+  const home = new Map();
+  for (const g of [...state.data.groups].sort((a, b) => a.id - b.id)) g.photos.forEach((p, i) => home.set(normP(p.path), { g, p, i }));
+  return home;
+}
+/** Photos that were taken out and are in no group now, by time: {g: the group they come from, p, i}. */
+function asidePhotos() {
+  if (!Object.values(state.dec).some(d => d?.exclude?.length)) return [];
+  const home = homes(), here = new Set();
+  for (const g of state.data.groups) for (const [p] of livePhotos(g)) here.add(normP(p.path));
+  return [...home.values()].filter(({ g, p }) => { const d = state.dec[g.id] || {};
+    return inList(d.exclude, p.path) && !inList(d.deleted, p.path) && !here.has(normP(p.path)); })
+    .sort((a, b) => a.p.time < b.p.time ? -1 : a.p.time > b.p.time ? 1 : 0);
+}
+/** Photos were taken out of the group or put into it since it was identified (batches.py photos_changed). */
+function photosChanged(g) {
+  const d = state.dec[g.id];
+  if (!d || byHand(g) || d.applied || d.gone || !(d.exclude?.length || d.added?.length || g.used)) return false;
+  const now = new Set(livePhotos(g).map(([p]) => p.fp)), then = new Set(g.used || g.photos.map(p => p.fp));
+  if ([...now].some(f => !then.has(f))) return true;
+  const out = [...then, ...(g.plantnet_fps || []), ...((g.baidu || {}).fps || [])].filter(f => f && !now.has(f));
+  if (!out.length) return false;                          // only deleted, in whichever group: nothing changes
+  const gone = new Set([...homes().values()].filter(({ g: x, p }) => inList(state.dec[x.id]?.deleted, p.path)).map(({ p }) => p.fp));
+  return out.some(f => !gone.has(f));
+}
+// v: the number may stand for another photo after one was taken out
+function photoUrl(g, i) { return `photo?g=${encodeURIComponent(g.id)}&i=${i}&v=${encodeURIComponent(String(allPhotos(g)[i]?.fp || "").slice(0, 8))}`; }
+
+/** The photos the group has now, as [photo, its number for photoUrl]. */
+function livePhotos(g) {
+  const d = state.dec[g.id] || {}, out = new Set([...(d.deleted || []), ...(d.exclude || [])].map(normP));
+  return allPhotos(g).map((p, i) => [p, i]).filter(([p, i]) => i >= g.photos.length || !out.has(normP(p.path)));
+}
+const isGone = g => !!state.dec[g.id]?.gone;          // no photo left
+/** Only grouped ("仅分组"): nobody was asked what it is. */
+const byHand = g => g.confidence === "";
+const onlyGroups = () => !!(state.data.settings || {}).group_only;       // so are new groups of this batch
+
+function leaf(path) { return String(path).split(/[\\/]/).pop(); }
+
+function refItems(c) {
+  const out = [];
+  if (c.gallery_ref) out.push({ src: c.gallery_ref, tag: "图库",
+    cap: `你图库里最像的照片：${c.sci} ${c.cn}` + (c.gallery_sim !== null && c.gallery_sim !== undefined ? `（相似度 ${(+c.gallery_sim).toFixed(2)}）` : "") });
+  (c.related || []).forEach(u => out.push({ src: u, tag: "Pl@ntNet", cap: `Pl@ntNet 参考图：${c.sci} ${c.cn}` }));
+  return out;
+}
+
+function sourcesHtml(g) {
+  if (!g.sources || !Object.keys(g.sources).length) return "";
+  const cols = Object.entries(g.sources).map(([src, lst]) => `<div><b>${esc(src)}</b><ol>${
+    (lst || []).map(([ci, p], n) => { const c = g.candidates[ci];
+      if (!c) return "";
+      const rank = ((c.evidence || {})[src] || {}).rank;       // later than its place here: a name without a scientific one was left out
+      return `<li data-c="${ci}"${rank > n + 1 ? ` value="${+rank}"` : ""} title="点击选这个候选"><i>${esc(c.sci)}</i> ${esc(c.cn)} · ${(p * 100).toFixed(0)}%</li>`; }).join("")
+  }</ol></div>`).join("");
+  return `<details class="srcs"${state.srcOpen ? " open" : ""}><summary>各来源排名</summary><div class="srcgrid">${cols}</div></details>`;
+}
+
+// ---- lightbox: arrows or ← → switch, Esc / × / backdrop closes ---------------------
+const lb = { open: false, items: [], i: 0, gid: null, kind: "" };
+function lbOpen(ds) {
+  const g = groupOf(ds.g);
+  if (!g) return;
+  const item = (g, p, i) => ({ src: photoUrl(g, i), full: photoUrl(g, i) + "&full=1", cap: `#${g.id} · ${leaf(p.path)} · ${p.time.slice(5, 16)}`, gid: g.id, path: p.path, i });
+  lb.gid = g.id; lb.kind = ds.lb;
+  lb.items = ds.lb === "photos" ? livePhotos(g).map(([p, i]) => item(g, p, i))
+    : ds.lb === "aside" ? asidePhotos().map(x => ({ ...item(x.g, x.p, x.i), cap: `未分组 · 来自 ${item(x.g, x.p, x.i).cap}` }))
+    : refItems(g.candidates[+ds.c] || {});
+  if (!lb.items.length) return;
+  lb.open = true; $("#lightbox").classList.add("open");
+  lbShow(ds.lb === "refs" ? +ds.i : Math.max(0, lb.items.findIndex(x => x.path === ds.p)));
+}
+/** same: this photo is shown already, only its number has changed. */
+function lbShow(i, same = false) {
+  const n = lb.items.length;
+  lb.i = (i + n) % n;
+  const it = lb.items[lb.i];
+  if (!same) {
+    zoomReset(); zoom.sum = 0;
+    delete $("#lightbox img").dataset.full;
+    $("#lightbox img").src = it.src;
+  }
+  $("#lightbox .lb-cap").textContent = `${it.cap}  （${lb.i + 1}/${n}）`;
+  $("#lightbox .lb-prev").hidden = $("#lightbox .lb-next").hidden = n < 2;
+  const own = lb.kind === "photos" && !state.dec[lb.gid]?.applied;
+  $("#lightbox .lb-out").hidden = !own;
+  $("#lightbox .lb-del").hidden = !own && lb.kind !== "aside";
+  [lb.i + 1, lb.i - 1].forEach(j => { const pre = lb.items[(j + n) % n]; if (pre) new Image().src = pre.src; });
+}
+function lbClose() { lb.open = false; zoomReset(); $("#lightbox").classList.remove("open"); $("#lightbox img").removeAttribute("src"); }
+/** Delete the photo shown (out: take it out of its group); then the next one is shown. */
+async function lbDelete(out = false) {
+  const it = lb.items[lb.i];
+  if (!it || lb.kind === "refs" || (out && lb.kind !== "photos")) return;
+  if (!await (out ? asidePhoto(it.gid, it.path) : deletePhoto(it.gid, it.path, lb.kind === "aside")) || !lb.open) return;
+  const cur = lb.items[lb.i];                 // the user may have gone on meanwhile
+  lb.items = lb.items.filter(x => x !== it);
+  if (!lb.items.length) lbClose();
+  else lbShow(cur !== it ? lb.items.indexOf(cur) : Math.min(lb.i, lb.items.length - 1), cur !== it);
+}
+
+// ---- zoom in the large view: wheel (where the mouse is), + − 0, drag or arrows to move --------
+const zoom = { k: 1, x: 0, y: 0, drag: null, moved: false, asked: null, sum: 0 };         // k: 1 = the whole photo; x, y: how far it is moved
+const ZOOM_MAX = 12, PHOTO_SIDE = 2400;                 // PHOTO_SIDE: longest side the server sends unless asked for the full size
+function zoomReset() {
+  Object.assign(zoom, { k: 1, x: 0, y: 0, drag: null, asked: null });
+  Object.assign($("#lightbox img").style, { transform: "", width: "", height: "" });
+  zoomShown();
+}
+function zoomShown() {
+  $("#lightbox").classList.toggle("zoomed", zoom.k > 1);
+  $("#lightbox").classList.toggle("dragging", !!zoom.drag);
+  $("#lightbox [data-z='0']").textContent = `${zoom.k < 10 ? +zoom.k.toFixed(1) : Math.round(zoom.k)}×`;
+}
+/** Where the photo may be along one axis. o: its place unmoved, size: unzoomed, room: of the window, rest: the part of it
+ * from the line of text on. Where it fits it stays centred on its place, above the text; larger, it can be moved until
+ * its beginning is at the window's or its end at the text. */
+function zoomAxis(v, o, size, k, room, rest = 0) {
+  const s = size * k, end = room - rest - o - s;
+  return s <= room - rest ? Math.min((size - s) / 2, end) : Math.min(-o, Math.max(end, v));
+}
+/** Zoom to k, keeping what is at px, py there; dx, dy: move it as well. */
+function zoomTo(k, px = innerWidth / 2, py = innerHeight / 2, dx = 0, dy = 0) {
+  const img = $("#lightbox img"), w = img.offsetWidth, h = img.offsetHeight, box = $("#lightbox");
+  if (!lb.open || !w || !h) return;
+  k = k < 1.05 ? 1 : Math.min(ZOOM_MAX, k);
+  const r = img.getBoundingClientRect(), ox = r.left - zoom.x, oy = r.top - zoom.y;
+  zoom.x = zoomAxis(px + dx - ox - (px - r.left) / zoom.k * k, ox, w, k, box.clientWidth);
+  zoom.y = zoomAxis(py + dy - oy - (py - r.top) / zoom.k * k, oy, h, k, box.clientHeight, box.clientHeight - $("#lightbox figcaption").getBoundingClientRect().top);
+  zoom.k = k;
+  if (k === 1) zoomReset();
+  else { img.style.transform = `translate(${zoom.x}px, ${zoom.y}px) scale(${k})`; zoomShown(); sharpen(); }
+}
+const zoomMove = (dx, dy) => zoomTo(zoom.k, 0, 0, dx, dy);
+/** The photo is shown larger than what was sent: fetch it in full size, once, and put it in the same place. */
+function sharpen() {
+  const it = lb.items[lb.i], img = $("#lightbox img");
+  if (!lb.open || zoom.k === 1 || !it?.full || img.dataset.full || zoom.asked === it || !img.complete || Math.max(img.naturalWidth, img.naturalHeight) < PHOTO_SIDE
+      || img.offsetWidth * zoom.k * devicePixelRatio < img.naturalWidth) return;
+  zoom.asked = it;
+  const big = new Image();
+  big.src = it.full; big.alt = ""; big.draggable = false; big.dataset.full = "1";
+  big.decode().then(() => {
+    const now = $("#lightbox img");
+    if (!lb.open || zoom.asked !== it) return;                  // gone on, or back to the whole photo
+    Object.assign(big.style, { transform: now.style.transform, width: `${now.offsetWidth}px`, height: `${now.offsetHeight}px` });
+    now.replaceWith(big);
+  }).catch(() => {});                                           // the smaller one stays
+}
+{
+  const box = $("#lightbox");
+  box.addEventListener("wheel", e => {
+    e.preventDefault();                                         // the page behind stays where it is
+    const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1) * (e.ctrlKey ? 5 : 1);        // ctrl: a pinch, in small steps
+    zoom.sum = zoom.k > 1 ? dy : Math.min(0, zoom.sum + dy);                    // a touchpad's small steps add up until they show
+    if (zoom.sum) zoomTo(zoom.k * Math.exp(-Math.max(-200, Math.min(200, zoom.sum)) * .002), e.clientX, e.clientY);
+    if (zoom.k > 1 || zoom.sum > 0) zoom.sum = 0;               // > 0: just back at the whole photo
+  }, { passive: false });
+  box.addEventListener("load", () => { if (zoom.k > 1) zoomMove(0, 0); }, true);         // zoomed before it was there
+  // two fingers on the screen: zoom by how far apart they are, move with their middle; the one that stays goes on moving
+  const fingers = new Map(); let pinch = null;                  // pinch: zoom and distance when it began, where the middle was last
+  const two = () => { const [a, b] = [...fingers.values()]; return { gap: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+  box.addEventListener("touchmove", e => e.preventDefault(), { passive: false });        // else a quick swipe counts as scrolling, and a tap soon after it only stops that
+  box.addEventListener("pointerdown", e => {
+    if (e.isPrimary) { fingers.clear(); pinch = null; }          // the first finger: none of the last time is left
+    if (e.pointerType === "touch" && !e.target.closest("button")) {
+      fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (fingers.size > 1) {
+        pinch = { k: zoom.k, ...two() }; zoom.drag = null; zoom.moved = true;
+        for (const id of fingers.keys()) box.setPointerCapture(id);         // the photo may be replaced meanwhile
+        return;
+      }
+    }
+    zoom.moved = false;
+    if (e.button || !e.target.matches("img")) return;
+    e.preventDefault();
+    zoom.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY };
+  });
+  box.addEventListener("pointermove", e => {
+    if (fingers.has(e.pointerId)) fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch) {
+      const now = two(), { k, gap, x, y } = pinch;
+      zoomTo(k * now.gap / gap, x, y, now.x - x, now.y - y);
+      Object.assign(pinch, { x: now.x, y: now.y });
+      return;
+    }
+    const d = zoom.drag; if (!d || d.id !== e.pointerId) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!zoom.moved) { if (Math.hypot(dx, dy) < 4) return; zoom.moved = true; box.setPointerCapture(d.id); }
+    Object.assign(d, { x: e.clientX, y: e.clientY });
+    if (zoom.k > 1) zoomMove(dx, dy);                          // the whole photo stays; but a drag is no click
+  });
+  for (const ev of ["pointerup", "pointercancel"]) box.addEventListener(ev, e => {
+    const d = zoom.drag; zoom.drag = null;
+    if (fingers.delete(e.pointerId) && pinch) {
+      const [id, p] = [...fingers][0] || [];
+      pinch = fingers.size > 1 ? { k: zoom.k, ...two() } : null;
+      if (p && !pinch) zoom.drag = { id, ...p };
+    } else if (d && e.pointerType === "touch" && ev === "pointerup" && zoom.k === 1 && lb.items.length > 1) {         // a swipe over the whole photo
+      const dx = e.clientX - d.x0, dy = e.clientY - d.y0;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) lbShow(lb.i + (dx < 0 ? 1 : -1));
+    }
+    zoomShown();
+  });
+}
+window.addEventListener("resize", () => { if (zoom.k > 1) zoomReset(); });
+const zoomStep = n => n ? zoomTo(zoom.k * (n > 0 ? 1.5 : 1 / 1.5)) : zoomReset();
+/** A key in the large view; true when it was one of its keys. */
+function lbKey(e) {
+  const plain = !e.ctrlKey && !e.metaKey && !e.altKey, key = e.key;
+  const way = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[key];
+  if (way && zoom.k > 1) zoomMove(way[0] * innerWidth / 8, way[1] * innerHeight / 8);
+  else if (key === "ArrowLeft" || key === "PageUp") lbShow(lb.i - 1);
+  else if (key === "ArrowRight" || key === "PageDown" || key === " ") lbShow(lb.i + 1);
+  else if (key === "Escape") lbClose();
+  else if (key === "Delete") { if (!e.repeat) lbDelete(); }
+  else if (plain && "+=".includes(key)) zoomStep(1);
+  else if (plain && "-_".includes(key)) zoomStep(-1);
+  else if (plain && key === "0") zoomStep(0);
+  else return !!way || key === "Home" || key === "End";       // they would scroll the page behind
+  return true;
+}
+
+function evidenceChips(c) {
+  return Object.entries(c.evidence || {}).map(([k, v]) =>
+    v && v.p === null    // the LLM's pick: no score
+      ? `<span class="chip top">${esc(k)} 选</span>`
+      : `<span class="chip ${v && v.rank === 1 ? "top" : ""}">${esc(k)} ${((v && v.p) * 100 || 0).toFixed(0)}% #${esc(v && v.rank)}</span>`).join("");
+}
+
+function badgesHtml(g) {
+  const out = [];
+  if (g.calibrated === false) out.push(`<span class="badge uncal" title="用到了未校准的来源（Bot.CLIP、BioCLIP 2024 等），置信度只作参考">未校准</span>`);
+  for (const k of pendingOf(g))
+    out.push(`<span class="badge pend" title="${SRC_ZH[k]} 还没查这组，可在批次页补跑">${SRC_ZH[k]} 待补跑</span>`);
+  if (photosChanged(g))
+    out.push(`<button type="button" class="badge pend" data-act="renew" title="增减过照片。点击后，所有这样的组都按现在的照片重新识别">候选待更新</button>`);
+  const l = (g.status || {}).llm === "done" ? g.llm : null;
+  if (l && l.no_plant)
+    out.push(`<span class="badge llm dissent" title="理由见下方">LLM：非植物</span>`);
+  else if (l && l.none)
+    out.push(`<span class="badge llm" title="照片里可能没有植物，或者太模糊。理由见下方">LLM 未能识别</span>`);
+  if (l && l.species && !l.none) {
+    if (l.dissent) out.push(`<span class="badge llm dissent" title="LLM 选的不是第一个候选，建议核对。中、高置信组不按它改顺序">LLM 有异议</span>`);
+    else if (l.reordered) out.push(`<span class="badge llm" title="LLM 选了原来的第 ${l.pick} 个候选，已排到第一">LLM 改选</span>`);
+    else if (l.agree) out.push(`<span class="badge llm" title="LLM 也选了这个候选">LLM 同意</span>`);
+    else if (l.extra) out.push(`<span class="badge llm" title="LLM 给的种不在候选里，已加到最后">LLM 新增候选</span>`);
+  }
+  return out.join("");
+}
+
+function errorsHtml(g) {
+  const errs = g.errors || {};
+  const pn = errs.plantnet || g.plantnet_error || "";
+  const out = [];
+  if (pn) out.push(`<div class="err">Pl@ntNet 出错：${esc(pn)}</div>`);
+  if (errs.baidu && !baiduOff()) out.push(`<div class="err">${esc(errs.baidu.startsWith("百度") ? errs.baidu : `百度：${errs.baidu}`)}</div>`);
+  if (errs.botclip) out.push(`<div class="err">Bot.CLIP 出错：${esc(errs.botclip)}</div>`);
+  if (errs.llm) out.push(`<div class="err">LLM 复核：${esc(errs.llm)}</div>`);
+  return out.join("");
+}
+
+/** Names Baidu gave that no scientific name was found for: they cannot be chosen, but may help. */
+function noLatinHtml(g) {
+  const names = ((g.baidu || {}).no_latin || []).map(([cn, p]) => `${esc(cn)} ${(p * 100).toFixed(0)}%`);
+  return names.length ? `<div class="llm-note" title="要用它时，在“其他”里填学名">百度还给出：${names.join("、")}（没有查到学名）</div>` : "";
+}
+
+function llmHtml(g) {
+  const l = (g.status || {}).llm === "done" ? g.llm : null;
+  const by = `<span title="${esc((l && l.model) || "")}">LLM</span>`;
+  if (l && l.no_plant) return `<div class="llm-note">${by}：非植物，${esc(l.cn || l.species)}${l.reason ? ` — ${esc(l.reason)}` : ""}</div>`;
+  if (l && l.none) return `<div class="llm-note">${by}：未能识别${l.reason ? ` — ${esc(l.reason)}` : ""}</div>`;
+  if (!l || !l.species || (l.agree && !l.reason)) return "";
+  return `<div class="llm-note">${by}：<i>${esc(l.species)}</i> ${esc(l.cn || "")}${l.reason ? ` — ${esc(l.reason)}` : ""}</div>`;
+}
+
+function movedCardHtml(g, dec) {
+  const photos = livePhotos(g).map(([p]) => `<div class="ph"><img src="${esc(p.thumb)}" data-lb="photos" data-g="${esc(g.id)}" data-p="${esc(p.path)}" alt="" loading="lazy"></div>`).join("");
+  const moved = dec.moved?.length || 0, stayed = dec.in_place?.length || 0;
+  const left = !moved && !stayed && dec.raw?.length;       // an undo brought back the photos, not every RAW
+  const folder = moved || left ? (dec.moved?.[0] || dec.raw[0])[1].split(/[\\/]/).slice(0, -1).join("\\")
+               : stayed ? dec.in_place[0].split(/[\\/]/).slice(0, -1).join("\\") : "";
+  const raw = dec.raw?.length ? `（另有 ${dec.raw.length} 个同名 RAW）` : "";
+  const info = left ? `照片已放回，还有 ${left} 个 RAW 未移回，请再点一次“撤销移动”<br>→ ${esc(folder)}`
+             : moved ? `${moved} 张${raw}<br>→ ${esc(folder)}${stayed ? `<br>另有 ${stayed} 张本来就在物种文件夹里` : ""}`
+                     : `${stayed} 张本来就在物种文件夹里，没有移动<br>${esc(folder)}`;
+  return `
+  <section class="card moved" id="g${esc(g.id)}" data-id="${esc(g.id)}">
+    <div class="photos${livePhotos(g).length > 12 ? " many" : ""}">${photos}</div>
+    <div>
+      <div class="head"><b>#${esc(g.id)}</b><span class="badge conf-高">${moved || left ? "已移动" : "已确认"}</span><span class="help">${esc(dec.applied)}</span>
+        <button class="go" data-act="undo">${moved || left ? "撤销移动" : "撤销确认"}</button></div>
+      <div class="moved-info"><b><i>${esc(dec.sci)}</i> ${esc(dec.cn || "")}</b> · ${info}</div>
+    </div>
+  </section>`;
+}
+
+/** It has a Chinese name, but no species that photos could be filed under. */
+const lacksSpecies = d => d?.choice === "other" && !!d.cn && !d.sci && !d.applied && !d.gone;
+function canApply(dec) {
+  return !!dec && !!dec.choice && dec.choice !== "skip" && /[a-z]/i.test(dec.sci || "") && !dec.applied && !dec.gone;
+}
+
+const TRASH_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.6 8.5h6.8l.6-8.5M6.7 7v3.7M9.3 7v3.7"/></svg>`;
+
+function cardHtml(g) {
+  const dec = state.dec[g.id] || {};
+  if (dec.applied) return movedCardHtml(g, dec);
+  const live = livePhotos(g);
+  const photos = live.map(([p]) => `
+    <div class="ph">
+      <img src="${esc(p.thumb)}" data-lb="photos" data-g="${esc(g.id)}" data-p="${esc(p.path)}" alt="" loading="lazy">
+      <button type="button" class="ph-del" data-del="${esc(p.path)}" title="删除这张照片" aria-label="删除 ${esc(leaf(p.path))}">${TRASH_SVG}</button>
+      <div class="ph-foot"><button type="button" class="ph-out" data-out="${esc(p.path)}" title="不属于这一组：移到“未分组”">移出</button><span class="when" title="${esc(p.time)}">${esc(p.time.slice(11, 16))}</span></div>
+    </div>`).join("") + `<div class="ph"><button type="button" class="ph-add" data-add title="添加未分组的照片，或并入其他组" aria-label="给 #${esc(g.id)} 添加照片">＋</button></div>`;
+  const cands = g.candidates.map((c, i) => {
+    const refs = refItems(c).map((r, j) => `<span class="ref"><img src="${esc(r.src)}" title="${esc(r.cap)}" data-lb="refs" data-g="${esc(g.id)}"
+      data-c="${i}" data-i="${j}" referrerpolicy="no-referrer" alt="" loading="lazy"><em>${r.tag}</em></span>`).join("");
+    const aliases = c.aliases.filter(a => a !== c.accepted);           // the accepted name is shown by itself
+    return `
+    <div class="cand ${dec.choice === "cand:" + i ? "sel" : ""}" data-c="cand:${i}">
+      <div><input type="radio" name="g${esc(g.id)}" ${dec.choice === "cand:" + i ? "checked" : ""}>${i < 9 ? `<kbd aria-hidden="true">${i + 1}</kbd>` : ""}</div>
+      <div>
+        <div class="nm"><i>${esc(c.sci)}</i><span class="cn">${esc(c.cn)}</span><span class="fam" title="${esc(c.family)}">${esc(c.family_cn || c.family)}</span>
+          ${c.in_checklist === false ? `<span class="tag-out" title="不在这个批次所选的名录里">名录外</span>` : ""}
+          ${c.accepted ? `<span class="alias">现行名 <i>${esc(c.accepted)}</i></span>` : ""}
+          ${aliases.length ? `<span class="alias">= ${aliases.map(esc).join(", ")}</span>` : ""}</div>
+        <div class="ev">${evidenceChips(c)}</div>
+      </div>
+      <div class="refs"><span class="share">${c.share ? `${(c.share * 100).toFixed(0)}%` : ""}</span>${refs}</div>
+    </div>`;
+  }).join("");
+  return `
+  <section class="card" id="g${esc(g.id)}" data-id="${esc(g.id)}">
+    <div class="photos${livePhotos(g).length > 12 ? " many" : ""}">${photos}</div>
+    <div>
+      <div class="head"><b>#${esc(g.id)}</b>${byHand(g) ? "" : `<span class="badge conf-${esc(g.confidence)}">${esc(g.confidence)}置信</span>`}${badgesHtml(g)}
+        <span class="help">${live.length} 张</span>
+        ${dec.choice ? `<button class="clear" data-act="clear" title="这组回到“未选”（Backspace）">${dec.choice === "other" ? "清除名称" : "取消选择"}</button>` : ""}
+        <button class="go" data-act="apply" ${canApply(dec) ? "" : "disabled"} title="把这组照片移进物种文件夹">确认移动</button></div>
+      ${errorsHtml(g)}
+      ${llmHtml(g)}
+      ${noLatinHtml(g)}
+      ${sourcesHtml(g)}
+      <div class="cands">${cands || (byHand(g) ? "" : `<p class="help" style="padding:4px 8px">没有候选，可在“其他”里填名称。</p>`)}
+        <div class="other">
+          <label ${byHand(g) ? "hidden" : ""}><input type="radio" name="g${esc(g.id)}" data-c="other" ${dec.choice === "other" ? "checked" : ""}> 其他</label>
+          <input type="text" placeholder="中文名或学名" title="快捷键 0。输入一个即可，另一个自动补全；也可以两个都写。只鉴定到属时填“属名 sp.”，例如 Ficus sp." data-f="name" autocomplete="off" spellcheck="false" value="${dec.choice === "other" ? esc(fullName(dec)) : ""}">
+          <label class="skip" title="快捷键 S。这组不归类：照片留在原文件夹，不再算“未选”。暂时无法确定的，不选即可"><input type="radio" name="g${esc(g.id)}" data-c="skip" ${dec.choice === "skip" ? "checked" : ""}> 跳过</label>
+          <div class="other-note">${esc(nameNote(g.id))}</div>
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+function visible(g, filter) {
+  const d = state.dec[g.id] || {};
+  if (filter === "moved") return !!d.applied;
+  if (d.applied || d.gone) return false;
+  if (filter === "unchosen") return !d.choice || (d.choice === "other" && !canApply(d));      // 其他, but no name yet
+  if (filter === "低") return g.confidence === "低";
+  if (filter === "pending") return pendingOf(g).length > 0;
+  return true;
+}
+/** The LLM saw no plant, could not name it, or chose another candidate. */
+const llmDoubts = g => (g.status || {}).llm === "done" && !!g.llm && !!(g.llm.no_plant || g.llm.none || g.llm.dissent);
+const highToTake = (g, d = state.dec[g.id] || {}) => g.confidence === "高" && !llmDoubts(g) && !d.choice && !d.applied && !d.gone && g.candidates.length > 0;
+
+function render() {
+  if (!state.data) return;
+  state.renderPending = false;
+  if (state.filter === "aside") { $("#list").innerHTML = asideHtml(); showCounts(); noteHeader(); return; }
+  const groups = state.data.groups.filter(g => visible(g, state.filter));
+  const was = document.querySelectorAll(".card")[state.focus]?.dataset.id;
+  $("#list").innerHTML = groups.map(cardHtml).join("") ||
+    `<p class="empty">${!state.data.groups.length ? "这个批次还没有组。" : state.filter === "todo" ? doneText() : "没有符合筛选条件的组。"}</p>`;
+  showCounts();
+  noteHeader();
+  if (was !== undefined && state.focus) {      // a card above may be gone: the keyboard stays with its group
+    const at = indexFrom(was);
+    state.focus = at >= 0 ? at : Math.max(0, groups.length - 1);
+  }
+  document.querySelectorAll(".card").forEach((c, i) => c.classList.toggle("focus", i === state.focus));
+}
+
+/** Nothing is left under 待处理: what else there is to do. */
+function doneText() {
+  const n = asidePhotos().length;
+  return "没有待处理的组了。" + (n ? `还有 ${n} 张未分组的照片。` : "") + (state.data.incomplete ? "识别还没有完成，新结果会自动载入。" : "");
+}
+
+const FILTERS = { todo: "待处理", unchosen: "未选", 低: "低置信", pending: "待补跑", moved: "已移动" };
+function showCounts() {
+  const all = state.data.groups, bad = state.saveError;
+  for (const [f, label] of Object.entries(FILTERS)) $(`.filter[data-f="${f}"]`).textContent = `${label} ${all.filter(g => visible(g, f)).length}`;
+  for (const [button, label, k] of [["#acceptHigh", "采纳高置信", all.filter(g => highToTake(g)).length], ["#moveChosen", "移动已选", all.filter(g => canApply(state.dec[g.id])).length]]) {
+    $(button).textContent = k ? `${label} ${k}` : label;
+    $(button).disabled = !k && !(button === "#moveChosen" && all.some(g => lacksSpecies(state.dec[g.id])));       // a click looks them up once more
+  }
+  $("#acceptHigh").hidden = $("#keyCands").hidden = $('.filter[data-f="低"]').hidden = all.length > 0 && all.every(byHand);
+  if (state.progress) { $("#moveChosen").textContent = state.progress; $("#moveChosen").disabled = true; }
+  setStatus(bad ? `保存失败：${bad}` : state.dirty ? "未保存" : state.saved ? "已保存" : "");
+  $("#status").classList.toggle("bad", !!bad);
+  $("#save").hidden = !bad;
+  const n = asidePhotos().length, chip = $('.filter[data-f="aside"]');
+  chip.textContent = n ? `未分组 ${n} 张` : "未分组";
+  chip.hidden = !n && state.filter !== "aside" && !state.data.groups.some(photosChanged);
+}
+
+// ---- photos taken out of their group: back, into another group, or identified anew ------------
+state.sel = new Set();                                    // selected ones (normalized paths)
+const chosenAside = () => asidePhotos().filter(x => state.sel.has(normP(x.p.path)));
+function asideHtml() {
+  const only = onlyGroups(), list = asidePhotos(), n = chosenAside().length, changed = state.data.groups.filter(photosChanged).length, off = state.job ? "disabled" : "";
+  const tiles = list.map(({ g, p }) => { const on = state.sel.has(normP(p.path)), moved = !!state.dec[g.id]?.applied;
+    return `<div class="as-ph ${on ? "sel" : ""}" data-path="${esc(p.path)}">
+      <img src="${esc(p.thumb)}" data-lb="aside" data-g="${esc(g.id)}" data-p="${esc(p.path)}" alt="" loading="lazy">
+      <button type="button" class="ph-del" data-as="del" ${off} title="删除这张照片" aria-label="删除 ${esc(leaf(p.path))}">${TRASH_SVG}</button>
+      <label title="${esc(leaf(p.path))}"><input type="checkbox" data-sel ${on ? "checked" : ""}> ${esc(p.time.slice(5, 16) || leaf(p.path))}</label>
+      <div class="acts"><button type="button" data-as="back" ${off} title="${moved ? `#${esc(g.id)} 已移动：照片会直接移进它的物种文件夹` : "放回原来的组"}">放回 #${esc(g.id)}</button>
+        <button type="button" data-as="to" ${off}>归入…</button></div>
+    </div>`; }).join("");
+  return `<section class="aside">
+    <h2>未分组照片（${list.length}）</h2>
+    <div class="help">从各组移出的照片，文件仍在原位置。可以放回、归入其他组，或${only ? "另成新的组" : "重新识别为新的组"}。</div>
+    <div class="aside-bar">
+      ${list.length ? `<button type="button" data-as="all">${n === list.length ? "取消全选" : "全选"}</button>
+      <button type="button" class="primary" data-as="run" ${off} title="${only ? "自动分组，加到列表最后" : "自动分组后识别，结果作为新的组"}">${only ? "把" : "识别"}${n ? `选中 ${n}` : `全部 ${list.length}`} 张${only ? "另成新组" : ""}</button>
+      <button type="button" data-as="one" ${n > (only ? 0 : 1) && !off ? "" : "disabled"} title="选中的照片是同一株：合成一组${only ? "" : "识别"}">合为一组${only ? "" : "识别"}</button>
+      <button type="button" data-as="tosel" ${n && !off ? "" : "disabled"}>归入…</button>` : ""}
+      ${changed ? `<button type="button" data-as="changed" ${off} title="增减过照片的组，按现在的照片重新识别">更新候选（${changed} 组）</button>` : ""}
+    </div>
+    ${list.length ? `<div class="aside-grid">${tiles}</div>` : `<p class="empty">没有未分组的照片。</p>`}
+  </section>`;
+}
+let photoBusy = false;                                    // one at a time: a second click must not hit another photo
+/** fail: what is said when it does not work, or what to do with the reason. */
+async function photoAction(ask, fail) {
+  if (photoBusy) return null;
+  photoBusy = true;
+  try {
+    const r = await ask();
+    if (!r.ok) throw new Error(r.error);
+    takeServer(r.decisions);
+    if (typeof fail === "string") unkeep(fail);
+    return r;
+  } catch (e) { if (typeof fail === "string") keep(`${fail}：${e.message}`, fail); else fail(e.message); return null; }
+  finally { photoBusy = false; }
+}
+/** What became of photos that were to go into #id. Each group has one message about those that could not be put
+ * into it; a photo leaves it when it has got into a group or was deleted, and the message goes with the last one. */
+const notIn = new Map();                                  // group → { why, photos: normalized path → name }
+function noteInto(id, done, rest = [], why = "") {
+  id = String(id);
+  for (const gid of [...notIn.keys()]) if (!isKept(`into ${gid}`)) notIn.delete(gid);      // closed by the user
+  if (rest.length) {
+    const m = notIn.get(id) || { photos: new Map() };
+    rest.forEach(p => m.photos.set(normP(p), leaf(p)));
+    notIn.set(id, Object.assign(m, { why }));
+  }
+  for (const [gid, m] of [...notIn]) {
+    const left = done.filter(p => m.photos.delete(normP(p))).length, n = m.photos.size;
+    if (!n) { notIn.delete(gid); unkeep(`into ${gid}`); }
+    else if (left || (gid === id && rest.length)) keep(`${n > 1 ? `${n} 张照片` : `${[...m.photos.values()][0]} `}没有归入 #${gid}：${m.why}`, `into ${gid}`);
+  }
+}
+async function asidePhoto(id, path) {
+  const r = await photoAction(() => post("aside", { gid: +id, path }), `移出 ${leaf(path)} 时出错`);
+  if (!r) return false;
+  renderMeta(); renderBanner(); renderAfter(id);
+  toast(`已移出 ${leaf(path)}` + (state.dec[id]?.gone ? `；#${id} 没有照片了，不再显示` : ""),
+        { action: { label: "放回", fn: () => assignPhotos(id, [path]) }, also: { label: "归入…", fn: () => openPick(asidePhotos().filter(x => x.p.path === path)) } });
+  return true;
+}
+async function assignPhotos(id, paths) {
+  const r = await photoAction(() => post("assign", { gid: +id, paths }), why => noteInto(id, [], paths, why));
+  if (!r) return;
+  paths.slice(0, r.done).forEach(p => state.sel.delete(normP(p)));
+  renderMeta(); renderBanner(); safeRender();
+  const what = r.done > 1 ? `${r.done} 张照片` : leaf(paths[0]);
+  noteInto(id, paths.slice(0, r.done), paths.slice(r.done), r.error);
+  toast(r.decision.applied ? `已把 ${what} 归入 #${id}，并移进了它的物种文件夹` : `已把 ${what} 归入 #${id}`);
+}
+async function identifyAside(items, one, changed) {
+  if (photoBusy || state.job) return;                    // photos are still being put into a group
+  const n = items.length, calls = (one ? 1 : n) + changed;
+  let left = null;
+  try { const st = await get("/api/status"); left = st?.plantnet?.remaining ?? null; state.baidu = st?.baidu; } catch (e) {}
+  const k = state.baidu?.photos || 2, bd = (one ? Math.min(k, n) : n) + k * changed;        // a photo is sent there once
+  const only = onlyGroups() && !changed, pn = (state.data.settings || {}).project !== "none";
+  if (!confirm(only ? `把这 ${n} 张照片另成新组？\n\n${one ? "合为一组" : "自动分组"}，加到列表最后。` : (n ? `重新识别这 ${n} 张照片？\n\n${one ? "合为一组" : "自动分组"}，结果加到列表最后。`
+                  : `更新 ${changed} 组的候选？\n\n按现在的照片重新识别，已选的种会保留。`) +
+      (pn ? `\n最多用 ${calls} 次 Pl@ntNet 额度${left === null ? "" : `（今天还剩 ${left} 次）`}。` : "") + (state.baidu?.configured && !baiduOff() ? `\n最多用 ${bd} 次百度。` : ""))) return;
+  if (state.dirty && !await save()) { toast(`最近的选择没有保存成功，先不${only ? "分组" : "识别"}。请点“重试保存”。`, { error: true }); return; }
+  try {
+    const r = await api("POST", `/api/batches/${encodeURIComponent(BATCH_ID)}/run`, { aside: items.map(x => x.p.path), aside_one: !!one, changed: changed > 0 });
+    state.sel.clear();
+    watchJob(r.job_id);
+  } catch (e) { toast(`没有开始${only ? "分组" : "识别"}：${e.message}`, { error: true }); }
+}
+/** Follow a run that was started here; the groups it made are loaded when it ends. */
+async function watchJob(id) {
+  if (state.job) return;
+  state.job = id;
+  const box = $("#job"), last = Math.max(0, ...state.data.groups.map(g => g.id));
+  render();
+  for (let miss = 0; ;) {
+    let j = null;
+    try { j = await get(`/api/jobs/${encodeURIComponent(id)}`); miss = 0; } catch (e) { if (++miss > 5) { box.innerHTML = `<div class="notice bad">读不到识别进度：${esc(e.message)}</div>`; break; } }
+    if (j && ["done", "error", "cancelled"].includes(j.state)) {
+      state.sig = "";                                     // also when only the choices were remapped
+      await loadOnce();
+      const add = j.result?.added_ids || state.data.groups.filter(g => g.id > last).map(g => g.id);     // cancelled: no result
+      const warn = [...(j.summary || []), ...(j.warnings || [])].map(w => `<li>${esc(w)}</li>`).join("");
+      const verb = /^分组/.test(j.title || "") ? "分组" : "识别";
+      const head = j.state === "done" ? `${verb === "分组" ? "分组" : "重新识别"}完成${add.length ? `：新增 ${add.length} 组（${add.map(x => "#" + x).join("、")}）` : ""}。`
+        : j.state === "cancelled" ? `${verb}已取消。` : `${verb}失败：${esc(j.error?.message || "未知错误")}`;
+      box.innerHTML = `<div class="notice ${j.state === "error" ? "bad" : "info"}">${head}${warn ? `<ul style="margin:4px 0 0;padding-left:18px">${warn}</ul>` : ""}
+        ${add.length ? `<button type="button" data-job="${add[0]}" style="margin-top:6px">查看新组</button>` : ""} <button type="button" data-job="x" style="margin-top:6px">关闭</button></div>`;
+      break;
+    }
+    if (j) { const st = (j.stages || []).find(s => s.key === j.stage);
+      box.innerHTML = `<div class="notice info">正在${/^分组/.test(j.title || "") ? "分组" : "识别"}：${j.state === "queued" ? "排队中" : esc(st ? st.label : "准备中") + (st && st.total ? ` ${st.done}/${st.total}` : "")}${j.message && j.state !== "queued" ? ` · ${esc(j.message)}` : ""}</div>`; }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  state.job = null;
+  safeRender();
+}
+/** A run of set-aside photos that was started before this page was loaded. */
+async function findJob() {
+  try {
+    const id = (await get(`/api/batches/${encodeURIComponent(BATCH_ID)}`)).job_id;
+    if (id && (await get(`/api/jobs/${encodeURIComponent(id)}`)).meta?.aside) watchJob(id);
+  } catch (e) {}
+}
+document.addEventListener("click", e => {
+  const b = e.target.closest?.("#job [data-job]"); if (!b) return;
+  $("#job").innerHTML = "";
+  if (b.dataset.job !== "x") showGroup(b.dataset.job);
+});
+function showGroup(id) {
+  const f = state.dec[id]?.applied ? "moved" : "todo";
+  document.querySelectorAll(".filter").forEach(x => x.classList.toggle("on", x.dataset.f === f));
+  state.filter = f; state.focus = 0; render();
+  const i = Math.max(0, indexFrom(id)), card = document.querySelectorAll(".card")[i];
+  focusCard(i);
+  if (card) scrollToCard(card);
+}
+
+// The picker lists groups, those photographed at about the same time first. "to": a click puts the photos into
+// that group. "add": photos without a group and whole groups are ticked, to be put into group pick.gid.
+const pick = { mode: "to", gid: null, paths: [], photos: [], groups: [], on: new Set() };
+const secs = s => { const t = Date.parse(String(s || "").replace(" ", "T")); return Number.isNaN(t) ? null : t / 1000; };
+function nearGroups(at, from) {
+  return state.data.groups.filter(g => !isGone(g)).map(g => {
+    const live = livePhotos(g), gaps = live.map(([p]) => secs(p.time)).filter(t => t !== null && at !== null).map(t => Math.abs(t - at));
+    const d = state.dec[g.id] || {}, c = g.candidates[0] || {};
+    return { g, live, d, name: d.sci && d.choice !== "skip" ? `${d.sci} ${d.cn || ""}` : c.sci ? `${c.sci} ${c.cn || ""}` : byHand(g) ? "还没有名称" : "没有候选", gap: gaps.length ? Math.min(...gaps) : Infinity };
+  }).sort((a, b) => a.gap - b.gap || Math.abs(a.g.id - from) - Math.abs(b.g.id - from));
+}
+function showPick(title) {
+  pick.on.clear();
+  $("#pick b").textContent = title;
+  $("#pick input").value = "";
+  $("#pick .pick-ok").hidden = pick.mode !== "add";
+  drawPick();
+  $("#pick").showModal();
+  $("#pick input").focus();
+}
+function openPick(items) {
+  if (!items.length) return;
+  Object.assign(pick, { mode: "to", gid: null, photos: [], paths: items.map(x => x.p.path), groups: nearGroups(secs(items[0].p.time), items[0].g.id) });
+  showPick(items.length > 1 ? `${items.length} 张照片归入` : `${leaf(items[0].p.path)} 归入`);
+}
+function openAdd(id) {
+  const g = groupOf(id);
+  Object.assign(pick, { mode: "add", gid: g.id, photos: asidePhotos(), paths: [],
+    groups: nearGroups(secs(livePhotos(g)[0]?.[0].time), g.id).filter(x => x.g !== g && !x.d.applied) });
+  showPick(`添加到 #${id}`);
+}
+function drawPick() {
+  const q = $("#pick input").value.trim().toLowerCase().replace(/^#/, ""), add = pick.mode === "add";
+  const list = pick.groups.filter(x => !q || String(x.g.id) === q || x.name.toLowerCase().includes(q));
+  const photos = add && !q ? pick.photos : [];
+  $("#pick .pick-list").innerHTML = (photos.length ? `<h3>未分组照片</h3><div class="pick-photos">${photos.map(({ p }) => `<button type="button" data-photo="${esc(p.path)}"
+      class="${pick.on.has(normP(p.path)) ? "on" : ""}" title="${esc(leaf(p.path))}"><img src="${esc(p.thumb)}" alt="" loading="lazy"><small>${esc(p.time.slice(5, 16))}</small></button>`).join("")}</div>` : "") +
+    (add && list.length ? "<h3>其他组（整组并入）</h3>" : "") + (list.map(x => `<button type="button" data-gid="${esc(x.g.id)}" class="${pick.on.has("#" + x.g.id) ? "on" : ""}">
+    ${x.live.slice(0, 3).map(([p]) => `<img src="${esc(p.thumb)}" alt="" loading="lazy">`).join("")}
+    <span><b>#${esc(x.g.id)}</b> ${esc(x.name)}<small>${x.live.length} 张 · ${esc((x.live[0]?.[0].time || "").slice(5, 16))}${x.d.applied ? " · 已移动：照片会直接移进它的物种文件夹" : x.d.choice && x.d.choice !== "skip" ? " · 已选种" : byHand(x.g) ? "" : ` · ${esc(x.g.confidence)}置信`}</small></span></button>`).join("")
+    || (photos.length ? "" : `<p class="empty">没有符合的组</p>`));
+  const n = pickedPaths().length;
+  $("#pick .pick-ok").disabled = !n;
+  $("#pick .pick-ok").textContent = n ? `添加 ${n} 张` : "添加";
+}
+const pickedGroups = () => pick.groups.filter(x => pick.on.has("#" + x.g.id));
+const pickedPaths = () => [...pick.photos.filter(x => pick.on.has(normP(x.p.path))).map(x => x.p.path), ...pickedGroups().flatMap(x => x.live.map(([p]) => p.path))];
+async function addPicked() {
+  const id = pick.gid, from = pickedGroups().map(x => ({ gid: x.g.id, paths: x.live.map(([p]) => p.path) })), paths = pickedPaths();
+  const loose = paths.filter(p => !from.some(x => x.paths.includes(p)));
+  $("#pick").close();
+  const r = await photoAction(() => post("assign", { gid: id, paths, take: true }), why => noteInto(id, [], paths, why));
+  if (!r) return;
+  loose.forEach(p => state.sel.delete(normP(p)));
+  renderMeta(); renderBanner(); renderHere(id);
+  const undo = async () => {
+    for (const p of loose) if (!await photoAction(() => post("aside", { gid: id, path: p }), `撤销时没能移出 ${leaf(p)}`)) break;
+    for (const x of from) if (!await photoAction(() => post("assign", { gid: x.gid, paths: x.paths, take: true }), `撤销时没能放回 #${x.gid}`)) break;
+    renderMeta(); renderBanner(); renderHere(id);
+  };
+  noteInto(id, paths.slice(0, r.done), paths.slice(r.done), r.error);
+  if (r.error) toast(`已添加 ${r.done} 张到 #${id}`);
+  else toast((from.length ? `已把 ${from.map(x => "#" + x.gid).join("、")} 并入 #${id}` : `已添加 ${loose.length} 张到 #${id}`) + (from.length && loose.length ? `，并添加 ${loose.length} 张` : ""),
+             { action: { label: "撤销", fn: undo } });
+}
+$("#pick input").addEventListener("input", drawPick);
+$("#pick input").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("#pick .pick-list [data-gid]")?.click(); } });
+let pickDown = null;                 // a click counts as one beside the dialog only when it also began there
+$("#pick").addEventListener("pointerdown", e => { pickDown = e.target; });
+$("#pick").addEventListener("click", e => {
+  const b = e.target.closest("[data-gid], [data-photo]");
+  if (b && pick.mode === "to") { $("#pick").close(); assignPhotos(b.dataset.gid, pick.paths); }
+  else if (b) {
+    const k = b.dataset.gid ? "#" + b.dataset.gid : normP(b.dataset.photo), top = $("#pick .pick-list").scrollTop;
+    pick.on.has(k) ? pick.on.delete(k) : pick.on.add(k);
+    drawPick();
+    $("#pick .pick-list").scrollTop = top;
+  }
+  else if (e.target.closest(".pick-ok")) addPicked();
+  else if (e.target.closest(".pick-x") || (e.target.id === "pick" && pickDown === e.target)) $("#pick").close();
+});
+
+// ---- "其他": one field for "学名 中文名". One of the two is enough, the other is looked up; the list under it has the
+// species chosen in this batch, or names that fit what is typed -----
+const names = { id: null, input: null, list: [], on: -1, seq: 0,
+                jobs: new Map(),            // names being looked up, by group
+                need: new Set(),            // groups whose species that will tell
+                slow: new Set(),            // ... and it takes a while
+                why: new Map(),             // group -> why its scientific name is missing
+                old: new Map(),             // group -> the one it had before its Chinese name was changed
+                was: null };                // the group whose field was entered last, with the name it had
+/** What may take a while is asked three at a time: the page has only a few connections, and saving needs one. */
+const lanes = { busy: 0, queue: [] };
+async function inLane(work) {
+  if (lanes.busy < 3) lanes.busy++; else await new Promise(go => lanes.queue.push(go));
+  try { return await work(); } finally { const next = lanes.queue.shift(); if (next) next(); else lanes.busy--; }
+}
+/** The group has no species until the lookup has ended. */
+const speciesAwaited = id => { const d = state.dec[id]; return names.need.has(String(id)) && d?.choice === "other" && !!d.cn && !d.sci; };
+const fullName = d => `${d.sci || ""} ${d.cn || ""}`.trim();
+/** What stands in the field, as {sci, cn}. */
+const typedName = text => { const r = readName(text); return r.sci || r.cn ? r : { sci: text.trim(), cn: "" }; };
+/** Under the field: what is still missing in the name. */
+function nameNote(id) {
+  const d = state.dec[id] || {}, key = String(id);
+  if (d.choice !== "other" || d.applied) return "";
+  if (names.jobs.has(key) || names.need.has(key)) return names.slow.has(key) ? "正在联网查学名…" : "";
+  if (!d.sci) return d.cn ? names.why.get(key) || "还没有学名，请接着写上" : "";
+  return d.cn || !/[a-z]{3}/i.test(d.sci) ? "" : "没有中文名，可以接着写上";
+}
+function showNote(id) { const n = $(".other-note", cardOf(id) || document); if (n && cardOf(id)) n.textContent = nameNote(id); }
+/** Species chosen for other groups, the nearest group first. */
+function chosenNames(id) {
+  const order = state.data.groups.map(g => String(g.id)), at = order.indexOf(String(id)), seen = new Set();
+  return order.map((gid, i) => ({ gid, gap: Math.abs(i - at), d: state.dec[gid] || {} }))
+    .filter(x => x.gid !== String(id) && /[a-z]/i.test(x.d.sci || "") && x.d.choice && x.d.choice !== "skip" && !x.d.gone)
+    .sort((a, b) => a.gap - b.gap).map(x => ({ sci: x.d.sci, cn: x.d.cn || "", note: `#${x.gid}`,
+      accepted: state.data.groups.flatMap(g => g.candidates).find(c => c.sci === x.d.sci)?.accepted || "" }))
+    .filter(x => !seen.has(x.sci) && seen.add(x.sci));
+}
+function fits(n, q) {
+  if (/[\u4e00-\u9fff]/.test(q)) return (n.cn || "").includes(q);
+  const w = n.sci.toLowerCase().split(/\s+/), t = q.toLowerCase().split(/\s+/);
+  return t.length <= w.length && t.every((x, i) => w[i].startsWith(x));
+}
+function drawNames(list, title, last = []) {
+  const box = $("#names"), seen = new Set();
+  names.list = list.filter(n => !seen.has(n.sci) && seen.add(n.sci)).slice(0, 8 - last.length); names.on = -1;
+  names.list.push(...last.filter(n => !names.list.some(m => m.sci === n.sci)));
+  box.innerHTML = (title ? `<small>${title}</small>` : "") + names.list.map((n, i) => `<button type="button" role="option" data-n="${i}"><i>${esc(n.sci)}</i> ${esc(n.cn)}<span>${esc(n.note || "")}</span></button>`).join("");
+  box.classList.toggle("show", names.list.length > 0);
+  placeNames();
+}
+function placeNames() {
+  const box = $("#names"); if (!names.input || !box.classList.contains("show")) return;
+  const r = names.input.getBoundingClientRect(), h = box.offsetHeight, below = r.bottom + 4 + h <= innerHeight || r.top < h;
+  box.style.left = `${Math.max(8, Math.min(r.left, innerWidth - box.offsetWidth - 8))}px`;
+  box.style.top = `${below ? r.bottom + 4 : r.top - h - 4}px`;
+}
+function closeNames() { names.seq++; names.asking?.abort(); names.input = null; names.list = []; $("#names").classList.remove("show"); }
+async function openNames(input, q) {
+  const id = input.closest(".card").dataset.id, seq = ++names.seq, chosen = chosenNames(id);
+  Object.assign(names, { id, input });
+  if (!q) { drawNames(chosen, "本批次已选"); return; }
+  const old = names.old.get(id), was = old && q === (state.dec[id] || {}).cn ? [{ sci: old, cn: q, note: "原来的学名" }] : [];
+  const near = [...was, ...chosen, ...state.data.groups.flatMap(g => g.candidates)].filter(n => fits(n, q)).sort((a, b) => !a.cn - !b.cn).map(n => ({ sci: n.sci, cn: n.cn, note: n.note || outside(n.in_checklist) }));
+  drawNames(near);
+  if (q.length < 2) return;
+  await new Promise(r => setTimeout(r, 200));
+  if (seq !== names.seq) return;
+  try {
+    const show = more => {
+      const genus = more.filter(n => n.genus).map(n => ({ ...n, note: "只认到属" })), on = names.list[names.on]?.sci;
+      drawNames([...near, ...more.filter(n => !n.genus).map(n => ({ ...n, note: outside(n.listed) }))], "", genus);
+      markName(names.list.findIndex(n => n.sci === on));
+    };
+    const more = (await findNames(q)).names || [];
+    if (seq !== names.seq) return;
+    show(more);
+    if (!CJK.test(q) || [...near, ...more].some(n => n.cn === q)) return;
+    await new Promise(r => setTimeout(r, 500));                 // iNaturalist is asked only after a pause in the typing
+    if (seq !== names.seq) return;
+    names.asking = new AbortController();                       // left meanwhile: the connection is free again
+    const online = (await findNames(q, "1", names.asking.signal)).names || [];
+    if (seq === names.seq) show(online);
+  } catch (e) {}
+}
+const outside = listed => listed === false ? "名录外" : "";
+/** Names that fit q, those in this batch's checklist first. online: "1" = iNaturalist too, "all" = Wikidata as well, for a Chinese name nothing here has. */
+const findNames = (q, online = "", signal = undefined) => api("GET", `/api/names?q=${encodeURIComponent(q)}&checklist=${encodeURIComponent(state.data.settings?.checklist_id || "")}${online ? `&online=${online}` : ""}`, undefined, { signal });
+function markName(i) {
+  names.on = i;
+  document.querySelectorAll("#names button").forEach((b, k) => b.classList.toggle("on", k === i));
+}
+function takeName(n) {
+  const id = names.id, input = names.input;
+  if (!n || !input || !groupOf(id)) return;
+  const typed = readName(input.value).cn, own = !n.cn && typed !== names.was?.auto ? typed : "";       // a Chinese name typed before, when the list has none
+  closeNames();
+  names.taken = true; input.blur(); names.taken = false;      // no second look at what was typed
+  mouse.on = false;                                           // the list lay over the next group: the mouse is not meant to be there
+  chooseName(id, { sci: n.sci, cn: n.cn || own, own: !!own, found: true });
+}
+/** The species becomes the group's choice: the candidate when it is one (and has the Chinese name). own: the user typed
+ *  the Chinese name; found: the scientific one was looked up or is from the list. What is filled in follows a change of
+ *  the other name later, what was typed stays. */
+function chooseName(id, n) {
+  const i = groupOf(id).candidates.findIndex(c => sameName(c, n.sci) && (n.own ? c.cn === n.cn : c.cn || !n.cn));
+  names.why.delete(String(id)); names.old.delete(String(id));
+  setChoice(id, i >= 0 ? "cand:" + i : "other", i >= 0 ? {} : { sci: n.sci, cn: n.cn || "", auto: n.own ? "" : n.cn || "", autoSci: !!n.found });
+  showChoice(id);
+  if (i < 0) fillCn(id);
+}
+const CJK = /[\u3400-\u9fff\u{20000}-\u{323af}]/u, cardOf = id => document.querySelector(`.card[data-id="${CSS.escape(String(id))}"]`);
+/** The card shows the choice now, also while the redraw waits until the fields are left. */
+function showChoice(id) {
+  const card = cardOf(id), d = state.dec[id]; if (!card || !d || d.applied) return;
+  const field = $("[data-f=name]", card);
+  if (field && (document.activeElement !== field || !field.value)) field.value = d.choice === "other" ? fullName(d) : "";           // not under the user's hands
+  showNote(id);
+  card.querySelectorAll("input[type=radio][data-c]").forEach(r => { r.checked = r.dataset.c === d.choice; });
+  card.querySelectorAll(".cand").forEach(c => c.classList.toggle("sel", c.dataset.c === d.choice));
+  const go = $("[data-act=apply]", card); if (go) go.disabled = !canApply(d);
+}
+/** "马缨丹 Lantana camara L.", "lantana camara（马缨丹）" -> {sci: "Lantana camara", cn: "马缨丹"}. A name without
+ *  Chinese stays as it was typed, apart from its capitals ("Rubus sp. 1"). */
+function readName(text) {
+  const cn = (text.match(/[\u3400-\u9fff\u{20000}-\u{323af}]+/u) || [""])[0];
+  let sci = text.replace(/[\u3400-\u9fff\u{20000}-\u{323af}]+|[（）()【】\[\]，、；。：,;:]+/gu, " ").replace(/\s+/g, " ").trim();
+  if (sci === sci.toUpperCase()) sci = sci.toLowerCase();
+  const m = cn && !/['"‘’“”\d]/.test(sci) && sci.match(/^(?:× ?)?[a-z-]+ (?:× ?|x )?[a-z-]{2,}/i);
+  if (m && !/ (sp|spp|cf|aff)$/i.test(m[0])) {          // without the authors, which can also stand before "var."
+    const infra = sci.slice(m[0].length).match(/ (var|subsp|ssp|f)\. ?(?!(?:non|nom|auct|and|emend)\b)([a-z][a-z-]{2,})/);
+    sci = m[0] + (infra ? ` ${infra[1]}. ${infra[2]}` : "");
+  }
+  return { sci: /[a-z]{2}/i.test(sci) ? sci.replace(/[a-z]/i, c => c.toUpperCase()) : "", cn };
+}
+/** Look something up for a group; moving it waits for the answer. */
+function lookUp(id, work) {
+  const key = String(id), job = work().finally(() => { if (names.jobs.get(key) === job) { names.jobs.delete(key); names.need.delete(key); names.slow.delete(key); showNote(id); } });
+  names.jobs.set(key, job);
+}
+async function lookedUp(id) {
+  const end = Date.now() + 4000;
+  while (names.jobs.size && (id === undefined || names.jobs.has(String(id))) && Date.now() < end)
+    await Promise.race([id === undefined ? Promise.all(names.jobs.values()) : names.jobs.get(String(id)), new Promise(r => setTimeout(r, end - Date.now()))]);
+}
+const bareGenus = sci => (sci || "").replace(/ sp\.$/, "");        // "Ficus" is stored as "Ficus sp." once it is moved
+const sameSpecies = (a, b) => bareGenus(a.sci) === bareGenus(b.sci) || a.accepted === b.sci || b.accepted === a.sci || (!!a.accepted && a.accepted === b.accepted);
+/** The field was left: the other half of the name is looked up. Two names typed together stay as they are; when only one
+ *  of them was changed, the other one follows if it had been filled in. */
+function settleName(id) {
+  const d = state.dec[id], was = wasNamed(id);
+  if (!d || d.applied || d.choice !== "other") return;
+  if (!d.sci) { if (d.cn) findSpecies(id); else clearChoice(id); }          // emptied: nothing is chosen
+  else if (!d.cn) { showChoice(id); fillCn(id); }           // the Chinese name of the species before is still in the field
+  else if (was.autoSci && d.sci === was.sci && d.cn !== was.cn) findSpecies(id, d.sci);
+  else if (!d.auto) chooseName(id, { sci: d.sci, cn: d.cn, own: true });
+}
+const wasNamed = id => names.was?.id === String(id) ? names.was : {};
+/** The species with the Chinese name that was typed: here, else online. old: the scientific name that had been filled in for
+ *  another Chinese name. It comes back when both mean the same species; until that is known the group has none and is not moved. */
+function findSpecies(id, old = "") {
+  const { cn } = state.dec[id], key = String(id);
+  names.need.add(key); names.why.delete(key); names.old.delete(key);
+  if (old) { state.dec[id].sci = ""; showChoice(id); saveSoon(); showCounts(); }
+  lookUp(id, async () => {
+    const hits = [], waits = () => { const x = state.dec[id]; return !!x && !x.applied && x.choice === "other" && x.cn === cn && !x.sci; };
+    const add = list => { for (const n of list) if (n.cn === cn && !hits.some(h => sameSpecies(h, n))) hits.push(n); };
+    let failed = false;
+    add([...chosenNames(id), ...state.data.groups.flatMap(g => g.candidates)]);
+    try { add((await findNames(cn)).names || []); } catch (e) {}
+    if (!hits.length && waits()) {
+      const slow = setTimeout(() => { names.slow.add(key); showNote(id); }, 600);
+      await inLane(async () => {
+        if (waits()) try { const got = await findNames(cn, "all"); failed = !!got.failed; add(got.names || []); } catch (e) { failed = true; }
+      });
+      clearTimeout(slow);
+    }
+    if (!waits()) return;
+    const same = old && hits.some(h => sameSpecies(h, { sci: old }));
+    if (same || hits.length === 1) { chooseName(id, { sci: same ? old : hits[0].sci, cn, own: !!same, found: true }); return; }
+    const why = hits.length ? `${hits.length} 个种都叫“${cn}”，请点这个框选一个` : failed ? `没能联网查“${cn}”的学名，请检查网络，或接着写上学名` : `没有查到“${cn}”的学名，请接着写上`;
+    names.why.set(key, why);
+    if (old) names.old.set(key, old);
+    showChoice(id); markDirty();
+    if (document.querySelectorAll(".card")[state.focus]?.dataset.id !== key) toast(`#${id}：${why}`, { error: true });      // else it is seen under the field
+  });
+}
+/** A species without its Chinese name: look it up. */
+function fillCn(id) {
+  const d = state.dec[id], { choice, sci = "" } = d || {};
+  if (!choice || choice === "skip" || d.applied || d.cn || !/^(× ?)?[a-z-]+ (× ?|x )?[a-z-]{2,}|^[a-z]{3,}$/i.test(sci)) return;      // also "Ficus sp.", "Ficus"
+  const waits = () => { const x = state.dec[id]; return !!x && !x.applied && x.choice === choice && x.sci === sci && !x.cn; };
+  lookUp(id, async () => {
+    let cn = state.data.groups.flatMap(g => g.candidates).find(c => c.cn && sameName(c, sci))?.cn || "";
+    if (!cn) await inLane(async () => { if (waits()) try { cn = (await api("GET", `/api/names/cn?sci=${encodeURIComponent(sci)}`)).cn || ""; } catch (e) {} });
+    const now = state.dec[id];
+    if (!cn || !waits()) return;
+    now.cn = cn;
+    if (choice === "other") now.auto = cn;
+    else { const c = groupOf(id).candidates.find(c => c.sci === sci); if (c) c.cn = cn; }
+    showChoice(id); saveSoon(); safeRender();
+  });
+}
+document.addEventListener("focusin", e => {
+  if (e.target.matches?.("#list [data-f=name]")) {
+    const id = e.target.closest(".card").dataset.id, d = state.dec[id] || {}, r = readName(e.target.value);
+    names.was = d.choice === "other" ? { id, sci: d.sci || "", cn: d.cn || "", auto: d.auto || "", autoSci: !!d.autoSci } : { id };
+    openNames(e.target, r.sci ? "" : r.cn);
+  } else if (names.input && !e.target.closest?.("#names")) closeNames();
+});
+document.addEventListener("focusout", e => { if (e.target === names.input) closeNames(); });
+$("#names").addEventListener("mousedown", e => e.preventDefault());          // the field keeps the focus
+$("#names").addEventListener("click", e => { const b = e.target.closest("[data-n]"); if (b) takeName(names.list[+b.dataset.n]); });
+document.addEventListener("keydown", e => {
+  if (!e.target.matches?.("#list .other input[type=text]") || e.isComposing) return;
+  const n = names.list.length;
+  if (names.input && n && (e.key === "ArrowDown" || e.key === "ArrowUp")) markName((names.on + (e.key === "ArrowDown" ? 1 : names.on < 0 ? n : n - 1)) % n);
+  else if (e.key === "Enter") {
+    const id = e.target.closest(".card").dataset.id, listed = [...document.querySelectorAll(".card")].map(c => c.dataset.id);      // a name chosen can take the group off the list
+    if (names.input && names.on >= 0) takeName(names.list[names.on]); else e.target.blur();
+    nameEntered(id, listed);
+  }
+  else if (e.key === "Escape") { if (names.input) closeNames(); else e.target.blur(); }
+  else return;
+  e.preventDefault();
+});
+window.addEventListener("scroll", placeNames, { passive: true });
+window.addEventListener("resize", placeNames);
+function asideClick(e) {
+  const b = e.target.closest("[data-as]"); if (!b || b.disabled) return;
+  const path = b.closest("[data-path]")?.dataset.path, list = asidePhotos(), it = list.find(x => x.p.path === path), what = b.dataset.as;
+  if (what === "all") { state.sel = new Set(chosenAside().length === list.length ? [] : list.map(x => normP(x.p.path))); render(); }
+  else if (what === "run") identifyAside(chosenAside().length ? chosenAside() : list, false, 0);
+  else if (what === "one") identifyAside(chosenAside(), true, 0);
+  else if (what === "changed") identifyAside([], false, state.data.groups.filter(photosChanged).length);
+  else if (what === "tosel") openPick(chosenAside());
+  else if (it && what === "to") openPick([it]);
+  else if (it && what === "back") assignPhotos(it.g.id, [path]);
+  else if (it && what === "del") deletePhoto(it.g.id, path, true);
+}
+
+/** Redraw after something was done to this group. When the user had scrolled into it and it leaves the
+ * list, the next one must not start under the header. */
+function renderAfter(id) {
+  const cards = [...document.querySelectorAll(".card")], at = cards.findIndex(c => c.dataset.id === String(id));
+  const r = cards[at]?.getBoundingClientRect(), into = r && r.top < headerBottom() && r.bottom > headerBottom();
+  safeRender();
+  const next = into && !state.renderPending && document.querySelectorAll(".card")[at];
+  if (next && next.dataset.id !== String(id) && next.getBoundingClientRect().top < headerBottom()) scrollToCard(next);
+}
+/** Redraw while group id stays where it is in the window (others above it may disappear or come back). */
+function renderHere(id) {
+  const card = () => document.querySelector(`.card[data-id="${CSS.escape(String(id))}"]`), before = card()?.getBoundingClientRect().top;
+  safeRender();
+  const now = card(); if (!now || before === undefined || state.renderPending) return;
+  scrollBy(0, now.getBoundingClientRect().top - before);
+  focusCard([...document.querySelectorAll(".card")].indexOf(now));
+}
+/** Text of a card is selected, to be copied. */
+function selecting() {
+  const s = getSelection();
+  return !!s && !s.isCollapsed && !!s.anchorNode && $("#list").contains(s.anchorNode) && s.toString().trim().length > 1;
+}
+const unselect = () => getSelection()?.removeAllRanges();
+// A redraw must not wipe what the user is typing into an "其他" field or has just selected.
+function safeRender() {
+  const a = document.activeElement;
+  if (state.pressed || selecting() || (a && a.matches && a.matches("#list input[type=text]"))) { state.renderPending = true; return; }
+  render();
+}
+document.addEventListener("selectionchange", () => { if (state.renderPending && !selecting()) setTimeout(() => state.renderPending && safeRender(), 0); });
+document.addEventListener("pointerdown", e => { if (e.target.closest?.("button, input, .filter")) unselect(); }, true);
+// A click takes a choice back only when it was the choice before the mouse went down (leaving the name field may just have
+// made it one) and when it is not there to drop a selection.
+const down = { was: "", sel: false };
+document.addEventListener("pointerdown", e => Object.assign(down, { was: state.dec[e.target.closest?.(".card")?.dataset.id]?.choice, sel: selecting() }), true);
+document.addEventListener("dblclick", e => {                // a word was selected to be copied: that was no click on the choice
+  const c = selecting() && e.target.closest?.(".cand"); if (!c) return;
+  const id = c.closest(".card").dataset.id;
+  setChoice(id, c.dataset.c); showChoice(id);
+});
+// Nor may a redraw replace a button between mouse down and mouse up: the click would be lost.
+document.addEventListener("pointerdown", () => { state.pressed = true; }, true);
+for (const ev of ["pointerup", "pointercancel"]) document.addEventListener(ev, () => setTimeout(() => {
+  state.pressed = false;                       // after the click event has been handled
+  if (state.renderPending) safeRender();
+}, 0), true);
+document.addEventListener("focusout", e => {
+  if (state.renderPending && e.target.matches && e.target.matches("#list input[type=text]")) setTimeout(safeRender, 0);
+});
+
+function setChoice(id, choice, extra = {}) {
+  const g = state.data.groups.find(x => String(x.id) === String(id));
+  if (!g) return;
+  const cur = state.dec[id] || {};
+  if (cur.applied) return;
+  const was = cur.choice;
+  cur.choice = choice;
+  if (choice.startsWith("cand:")) {
+    const c = g.candidates[+choice.slice(5)];
+    if (!c || (was === choice && cur.sci === c.sci)) return;       // chosen already: leave the page alone
+    Object.assign(cur, { sci: c.sci, cn: c.cn, target: c.target });
+    delete cur.auto; delete cur.autoSci;
+  } else if (choice === "other") {
+    Object.assign(cur, { target: "" }, extra);
+  }
+  state.dec[id] = cur;
+  markDirty();
+  if (choice.startsWith("cand:") && !cur.cn) fillCn(id);
+  if (!was && state.filter === "unchosen" && choice !== "other")        // it has just left the list
+    toast(choice === "skip" ? `#${id} 已跳过` : `#${id} 已选 ${cur.sci} ${cur.cn || ""}`.trim(), { action: { label: "撤销", fn: () => clearChoice(id) } });
+}
+/** Take the choice back: the group is 未选 again. */
+function clearChoice(id) {
+  const cur = state.dec[id];
+  if (!cur?.choice || cur.applied || applying.has(String(id))) return;
+  const was = {}, open = names.jobs.has(String(id));             // open: its name is being looked up, which ends with the choice
+  for (const k of ["choice", "sci", "cn", "target", "auto", "autoSci"]) if (k in cur) { was[k] = cur[k]; delete cur[k]; }
+  markDirty();
+  if (was.choice === "other" && (was.sci || was.cn)) toast(`已清除 #${id} 填的名称`, { action: { label: "撤销", fn: () => {
+    const now = state.dec[id];
+    if (now && !now.choice && !now.applied) { Object.assign(now, was); markDirty(); if (open) settleName(id); }
+  } } });
+}
+
+function saveSoon() { state.dirty = true; state.rev = (state.rev || 0) + 1; clearTimeout(state.t); state.t = setTimeout(save, 800); }
+function markDirty() { saveSoon(); safeRender(); }
+/** What is typed under “其他” goes into the decision at once, without rebuilding the page around it. */
+function noteOther(card) {
+  const id = card.dataset.id, o = card.querySelector(".other"), now = typedName($("[data-f=name]", o).value), was = wasNamed(id);
+  const cur = state.dec[id] || {};
+  if (cur.applied) return;
+  if (was.auto && now.cn === was.auto && now.sci && now.sci !== was.sci) now.cn = "";       // it was filled in for the species before
+  const same = now.sci === was.sci && now.cn === was.cn;
+  state.dec[id] = Object.assign(cur, { choice: "other", target: "", ...now, auto: same ? was.auto : "", autoSci: same && was.autoSci });
+  names.why.delete(id);
+  $("input[type=radio]", o).checked = true;
+  $(".other-note", o).textContent = "";
+  card.querySelectorAll(".cand.sel").forEach(c => c.classList.remove("sel"));
+  const go = card.querySelector("[data-act=apply]");
+  if (go) go.disabled = !canApply(cur) && !(cur.cn && !cur.sci);      // a Chinese name is looked up first
+  state.renderPending = true;                 // the full redraw waits until the field is left
+  saveSoon(); showCounts();
+}
+/** What of the text the list is about: the name that has been changed. */
+function askedName(input) {
+  const r = readName(input.value), was = wasNamed(input.closest(".card").dataset.id);
+  return r.sci && r.cn ? (r.cn !== (was.cn || "") ? r.cn : r.sci) : input.value.trim();
+}
+for (const ev of ["input", "compositionend"]) document.addEventListener(ev, e => {
+  if (e.isComposing || !state.data || !e.target.matches?.("#list .other input[type=text]")) return;
+  noteOther(e.target.closest(".card"));
+  openNames(e.target, askedName(e.target));
+});
+function setStatus(s) { $("#status").textContent = s; }
+
+/** True when the choices are on disk. A failure stays in sight and is tried again every 10 s. */
+async function save() {
+  if (!state.data) return false;                      // nothing was loaded: it would replace the choices on disk
+  clearTimeout(state.t);
+  const rev = state.rev;
+  try {
+    const r = await post("save", state.dec);
+    if (!r.ok) throw new Error(r.error);
+    // the server owns which groups have been moved
+    let news = false;
+    for (const [gid, d] of Object.entries(r.decisions || {}))
+      if (d.applied) { news = news || !state.dec[gid]?.applied; state.dec[gid] = d; }
+    state.saveError = ""; state.saved = true;
+    state.dirty = state.rev !== rev;                  // changed again meanwhile: the timer is running
+    if (news) safeRender();
+    showCounts();                                     // nothing on the page changed: do not rebuild it
+    return true;
+  } catch (e) {
+    state.saveError = e.message;
+    showCounts();
+    clearTimeout(state.t); state.t = setTimeout(save, 10000);
+    return false;
+  }
+}
+
+// ---- move now: one group after a confirm, or every chosen group --------------------
+const applying = new Set();
+/** fail(reason): told instead of the message on the page (moving many groups). */
+async function applyGroup(id, ask = true, fail = reason => keep(`#${id} 移动失败：${reason}`, `#${id}`)) {
+  if (applying.has(String(id))) return false;             // a second click while a name is looked up
+  const go = document.querySelector(`.card[data-id="${CSS.escape(String(id))}"] [data-act=apply]`);
+  applying.add(String(id)); if (go) go.disabled = true;
+  try { return await applyNow(id, ask, fail); }
+  finally { applying.delete(String(id)); if (go?.isConnected) go.disabled = !canApply(state.dec[id]); }
+}
+async function applyNow(id, ask, fail) {
+  if (ask) {                          // moveChosen has waited for all of them
+    if (!names.jobs.has(String(id))) fillCn(id);
+    if (speciesAwaited(id) || !state.dec[id]?.cn) await lookedUp(id);
+  }
+  const g = state.data.groups.find(x => String(x.id) === String(id)), d = state.dec[id];
+  if (ask && speciesAwaited(id)) toast(`#${id}：还在联网查学名，查到后再点一次`);
+  if (!g || !canApply(d)) return false;
+  const n = livePhotos(g).length;
+  let to = { folder: `${d.sci} ${d.cn || ""}`.trim(), stay: false };
+  if (ask) {                          // the accepted name, or a folder there is already
+    let r; try { r = await post("target", { gid: g.id, decision: d }); } catch (e) { r = { ok: false, error: e.message }; }
+    if (!r.ok) { fail(r.error); return false; }
+    to = r;
+  }
+  const dest = to.folder, name = `${/\s/.test(d.sci.trim()) ? d.sci : `${d.sci} sp.`} ${d.cn || ""}`.trim();       // "Ficus" is filed as "Ficus sp."
+  if (ask && !confirm(to.stay
+      ? `确认鉴定为 ${name}？\n\n#${id} 的 ${n} 张照片已经在“${dest}”文件夹里，确认后只记录结果，不移动照片。`
+      : `确认鉴定为 ${name}？\n\n#${id} 的 ${n} 张照片将移到：\n原文件夹\\${dest}${CJK.test(dest) ? "" : "\n\n没有中文名，文件夹名里只有学名。要加的话先取消，在学名后面写上。"}`)) return false;
+  if (state.dirty) await save();
+  let dec;
+  try {
+    const r = await post("apply", { gid: g.id, decision: d });
+    if (!r.ok) throw new Error(r.error);
+    dec = state.dec[id] = r.decision;
+  } catch (e) { await reloadDecision(id); fail(e.message); return false; }
+  if (failed.some(x => String(x.id) === String(id))) showFailed(failed.filter(x => String(x.id) !== String(id)));
+  unkeep(`#${id}`);
+  renderBanner(); renderAfter(id);
+  if (ask) toast(dec.moved?.length ? `已移动 #${id}：${dec.moved.length} 张${dec.raw?.length ? `和 ${dec.raw.length} 个同名 RAW` : ""} → ${leaf(dec.moved[0][1].replace(/[\\/][^\\/]*$/, ""))}`
+                                   : `已确认 #${id}：照片本来就在“${dest}”文件夹里，没有移动`, { undoId: id });
+  return true;
+}
+
+async function undoGroup(id) {
+  const g = state.data.groups.find(x => String(x.id) === String(id)), was = state.dec[id] || {};
+  try {
+    const r = await post("undo", { gid: g ? g.id : id });
+    if (!r.ok) throw new Error(r.error);
+    state.dec[id] = r.decision;
+    unkeep(`#${id}`);
+    renderBanner(); render();
+    toast((was.moved?.length || was.raw?.length ? `已撤销 #${id}，照片已放回原文件夹` : `已撤销 #${id} 的确认`) + (r.raw_lost ? `；${r.raw_lost.length} 个 RAW 不在物种文件夹里了，没有移回：${r.raw_lost.slice(0, 3).join("、")}` : ""));
+  } catch (e) { await reloadDecision(id); keep(`撤销 #${id} 时出错：${e.message}`, `#${id}`); }
+}
+
+/** After a move or undo that went only half way: show what is where now. */
+async function reloadDecision(id) {
+  try {
+    const r = await fetch("decisions.json", { cache: "no-store", credentials: "same-origin" });
+    const d = r.ok ? (await r.json())[id] : null;
+    if (d?.applied) { state.dec[id] = d; render(); }
+  } catch { /* the page keeps what it had */ }
+}
+
+// ---- delete one photo: a confirm, then it goes to the Recycle Bin and leaves the list ----
+async function deletePhoto(id, path, aside = false) {
+  const g = groupOf(id);
+  if (!g || photoBusy || (state.dec[id]?.applied && !aside)) return false;
+  const name = leaf(path);
+  if (!confirm(`删除 ${name}？\n\n会移到 Windows 回收站，可以还原；U 盘、网络盘等没有回收站的位置，会移到照片旁边的“_已删除”文件夹。` +
+               (!aside && livePhotos(g).length === 1 ? `\n这是 #${id} 的最后一张照片，删除后这一组不再显示。` : ""))) return false;
+  const r = await photoAction(() => post("delete", { gid: g.id, path, aside }), `删除 ${name} 时出错`);
+  if (!r) return false;
+  noteInto(id, [path]);
+  renderMeta(); renderBanner(); renderAfter(id);
+  toast({ bin: `已删除 ${name}（在回收站里）`, cloud: `已删除 ${name}（只在云端的照片，要到 OneDrive 网页版的回收站里还原）`, missing: `${name} 已经不在文件夹里，已从列表移除`,
+          folder: `这个位置没有回收站，${name} 已移到照片文件夹里的“_已删除”` }[r.where] + (r.raw && r.where !== "missing" ? "；同名 RAW 没有删除，还在原处" : "") + (!aside && state.dec[id]?.gone ? `；#${id} 没有照片了，不再显示` : ""));
+  return true;
+}
+
+/** A failure that must be read: it stays until it is closed, whatever is told after it. key: what it is about; a new
+ * failure of the same thing replaces it, and unkeep(key) takes it away once that has worked. */
+function keep(msg, key = msg) {
+  unkeep(key);
+  const t = document.createElement("div");
+  t.className = "toast error"; t.dataset.key = key;
+  t.innerHTML = `<span>${esc(msg)}</span><button type="button" title="关闭">×</button>`;
+  $("button", t).onclick = () => t.remove();
+  $("#kept").append(t);
+  $("#kept").scrollTop = 1e6;
+}
+const isKept = key => [...$("#kept").children].some(t => t.dataset.key === key);
+function unkeep(key) { for (const t of [...$("#kept").children]) if (t.dataset.key === key) t.remove(); }
+
+// toast(msg, {undoId}) shows an "撤销" button; {action:{label, fn}} a custom one; {error:true} red.
+function toast(msg, opts = {}) {
+  const t = $("#toast"), btn = $(".t-act", t);
+  $("span", t).textContent = msg;
+  t.classList.toggle("error", !!opts.error);
+  const action = opts.undoId !== undefined && opts.undoId !== null
+    ? { label: "撤销", fn: () => undoGroup(opts.undoId) } : opts.action || null;
+  btn.hidden = !action;
+  btn.textContent = action ? action.label : "";
+  btn.onclick = () => { t.classList.remove("show"); if (action) action.fn(); };
+  const also = $(".t-also", t);
+  also.hidden = !opts.also;
+  if (opts.also) { also.textContent = opts.also.label; also.onclick = () => { t.classList.remove("show"); opts.also.fn(); }; }
+  $(".t-x", t).onclick = () => t.classList.remove("show");
+  t.classList.add("show");
+  clearTimeout(state.toastT); state.toastT = setTimeout(() => t.classList.remove("show"), opts.error ? 10000 : 8000);
+}
+
+// ---- CSV export (POST /api/batches/<id>/export) ---------------------------------------
+async function exportCsv(btn) {
+  if (!BATCH_ID) return;
+  await lookedUp();
+  if (state.dirty && !await save()) { toast("最近的选择没有保存成功，先不导出。请点“重试保存”。", { error: true }); return; }
+  btn.disabled = true;
+  try {
+    const r = await api("POST", `/api/batches/${encodeURIComponent(BATCH_ID)}/export`, { kind: btn.dataset.kind, dest_dir: null });
+    toast(r.fallback ? `照片文件夹无法写入，已导出到数据目录：${r.path}` : `已导出到照片文件夹：${r.path}`, { action: { label: "打开", fn: () =>
+      api("POST", "/api/open", { path: r.path }).catch(e => toast(`无法打开：${e.message}`, { error: true })) } });
+  } catch (e) {
+    toast(`导出失败：${e.message}`, { error: true });
+  } finally { btn.disabled = false; }
+}
+
+document.addEventListener("click", e => {
+  if (e.target.closest("#lightbox")) {
+    if (zoom.moved) { zoom.moved = false; return; }              // the end of a drag
+    if (e.target.closest(".lb-del")) lbDelete();
+    else if (e.target.closest("[data-z]")) zoomStep(+e.target.closest("[data-z]").dataset.z);
+    else if (zoom.k > 1 && e.target.matches("#lightbox img")) { if (e.detail === 2) zoomReset(); }
+    else if (e.target.closest(".lb-out")) lbDelete(true);
+    else if (e.target.closest(".lb-prev")) lbShow(lb.i - 1);
+    else if (e.target.closest(".lb-next") || e.target.matches("#lightbox img")) lbShow(lb.i + 1);
+    else if (e.target.closest(".lb-close") || e.target.id === "lightbox" || e.target.tagName === "FIGURE") lbClose();
+    return;
+  }
+  if (!state.data) return;
+  const img = e.target.closest("img[data-lb]");
+  if (img) { lbOpen(img.dataset); return; }
+  const li = e.target.closest("li[data-c]");
+  if (selecting()) return;                     // the mouse was dragged over text: that is no choice
+  if (li) { setChoice(li.closest(".card").dataset.id, "cand:" + li.dataset.c); return; }
+  const f = e.target.closest(".filter");
+  if (f) {
+    if (state.filter !== "moved") state.at = currentGid() || state.at;     // come back here from 已移动
+    document.querySelectorAll(".filter").forEach(x => x.classList.toggle("on", x === f));
+    state.filter = f.dataset.f; state.focus = 0; render();
+    const i = state.filter === "moved" ? 0 : Math.max(0, indexFrom(state.at));
+    const card = document.querySelectorAll(".card")[i];
+    focusCard(i);
+    if (card && i > 0) scrollToCard(card); else window.scrollTo({ top: 0 });
+    notePosition();
+    return;
+  }
+  if (e.target.closest(".aside")) { asideClick(e); return; }
+  const card = e.target.closest(".card");
+  if (!card) return;
+  const id = card.dataset.id;
+  const del = e.target.closest("button[data-del]");
+  if (del) { deletePhoto(id, del.dataset.del); return; }
+  const out = e.target.closest("button[data-out]");
+  if (out) { asidePhoto(id, out.dataset.out); return; }
+  const act = e.target.closest("button[data-act]");
+  if (act) {
+    if (act.dataset.act === "renew") identifyAside([], false, state.data.groups.filter(photosChanged).length);
+    else if (act.dataset.act === "clear") clearChoice(id);
+    else act.dataset.act === "apply" ? applyGroup(id) : undoGroup(id);
+    return;
+  }
+  if (e.target.closest("[data-add]")) { openAdd(id); return; }
+  if (e.target.matches("input[type=text]")) return;
+  // what is chosen already: a click takes it back, the second click of a double click does not
+  const same = c => state.dec[id]?.choice === c, back = c => { if (e.detail < 2 && down.was === c && !down.sel) clearChoice(id); };
+  const cand = e.target.closest(".cand");
+  if (cand) { if (same(cand.dataset.c)) back(cand.dataset.c); else setChoice(id, cand.dataset.c); return; }
+  const r = e.target.closest("input[type=radio][data-c]");
+  if (r?.dataset.c === "skip" && same("skip")) { back("skip"); return; }
+  if (r) setChoice(id, r.dataset.c, r.dataset.c === "other" ? typedName($("[data-f=name]", card).value) : {});
+});
+
+document.addEventListener("change", e => {
+  if (e.target.dataset.sel !== undefined && state.data) {
+    const p = normP(e.target.closest("[data-path]").dataset.path);
+    e.target.checked ? state.sel.add(p) : state.sel.delete(p);
+    render();
+    return;
+  }
+  const card = e.target.closest(".card"); if (!card || !state.data) return;
+  if (e.target.dataset.f && !names.taken) { noteOther(card); settleName(card.dataset.id); }
+});
+
+document.addEventListener("keydown", e => {
+  if ($("#pick").open) return;
+  if (lb.open) { if (lbKey(e)) e.preventDefault(); return; }
+  if (e.ctrlKey || e.metaKey || e.altKey || !state.data) return;
+  if ((e.target.tagName === "INPUT" && e.target.type === "text") || e.target.tagName === "TEXTAREA") return;
+  if (e.key === "Enter" && e.target.closest && e.target.closest("button, a, summary")) return;
+  const cards = [...document.querySelectorAll(".card")];
+  if (!cards.length) return;
+  state.focus = Math.min(state.focus, cards.length - 1);
+  // the focused group is out of sight: only show which one the keys act on now, choose nothing yet
+  const wheel = mouse.wheel;
+  if (followScroll() && /^[0-9s]$|^Enter$|^Backspace$/i.test(e.key)) { mouse.wheel = wheel; e.preventDefault(); return; }       // the page may still be gliding
+  const card = cards[state.focus];
+  if (speciesAwaited(card.dataset.id) && /^[1-9s]$|^Enter$|^Backspace$/i.test(e.key)) { e.preventDefault(); return; }       // its name is being looked up: typed on too early, it would be lost
+  unselect();
+  const letter = e.key.toLowerCase();                    // J with caps lock on
+  if (letter === "j" || letter === "k") {
+    state.focus = Math.max(0, Math.min(cards.length - 1, state.focus + (letter === "j" ? 1 : -1)));
+  } else if (/^[0-9]$/.test(e.key) || letter === "s") {
+    const id = card.dataset.id, g = state.data.groups.find(x => String(x.id) === String(id));
+    if (!g || state.dec[id]?.applied) return;
+    if (e.key === "0") { e.preventDefault(); typeName(card); return; }
+    if (letter === "s") setChoice(id, "skip");
+    else if (+e.key <= g.candidates.length) setChoice(id, "cand:" + (+e.key - 1));
+    else return;
+    if (state.filter !== "unchosen") state.focus = Math.min(state.focus + 1, cards.length - 1);
+  } else if (e.key === "Enter") {
+    applyGroup(card.dataset.id);
+  } else if (e.key === "Backspace") {
+    clearChoice(card.dataset.id);
+  } else return;
+  e.preventDefault();
+  showFocused();
+});
+/** The keyboard's group gets the green frame and is scrolled to. */
+function showFocused(behavior = "smooth") {
+  mouse.on = false;
+  const now = [...document.querySelectorAll(".card")];
+  now.forEach((c, i) => c.classList.toggle("focus", i === state.focus));
+  const next = now[state.focus];
+  letGo(next);
+  if (next?.offsetHeight > innerHeight - headerBottom() - 20) scrollToCard(next, behavior);    // too tall to center
+  else next?.scrollIntoView({ block: "center", behavior });
+}
+/** Key 0: type the name of this group. Nothing is chosen until something is typed. more: the name goes on where it ends. */
+function typeName(card, more = false) {
+  const field = $("[data-f=name]", card), r = field.getBoundingClientRect(), n = field.value.length;
+  mouse.on = false;
+  if (r.top < headerBottom() + 10 || r.bottom > innerHeight - 10) field.scrollIntoView({ block: "center" });
+  field.focus({ preventScroll: true });
+  if (more) field.setSelectionRange(n, n); else field.select();
+}
+/** Enter in a name field: on to the next group once this one has its species, else back to the field. Moves no photo.
+ *  Where the user names the groups nothing is waited for: the next one without a name gets the cursor at once, and a name
+ *  that is not found is told about. An empty field is passed over. */
+async function nameEntered(id, ids) {
+  const key = String(id), at = ids.indexOf(key), hand = x => byHand(groupOf(x)), had = state.dec[id];
+  if (had?.choice === "other" && had.cn && !had.sci && !had.applied && !names.need.has(key)) findSpecies(id, names.old.get(key));       // nothing was changed: look once more
+  const looking = !hand(id) && names.need.has(key) && names.jobs.get(key);
+  if (looking) await looking;
+  if (at < 0 || lb.open || $("#pick").open || typingInCard() || (looking && state.focus !== at)) return;       // the user went on meanwhile
+  const d = state.dec[id];
+  if (!hand(id) && !canApply(d)) { const card = cardOf(id); if (looking && card && d?.choice === "other") typeName(card, true); return; }
+  safeRender();
+  const left = [...document.querySelectorAll(".card")].map(c => c.dataset.id), rest = ids.slice(at + 1).filter(x => left.includes(x));
+  const open = x => !canApply(state.dec[x]) && state.dec[x]?.choice !== "skip" && !names.jobs.has(x);       // no name yet, or one that was not found
+  const next = rest.find(x => !hand(x) || open(x)) ?? rest[0];
+  if (next === undefined) return;
+  state.focus = left.indexOf(next);
+  showFocused(hand(next) ? "auto" : "smooth");
+  if (hand(next)) typeName(document.querySelectorAll(".card")[state.focus]);
+}
+
+$("#save").onclick = save;
+$("#acceptHigh").onclick = () => {
+  if (!state.data) return;
+  for (const g of state.data.groups) {               // one redraw for all of them
+    if (!highToTake(g)) continue;
+    const c = g.candidates[0];
+    state.dec[g.id] = Object.assign(state.dec[g.id] || {}, { choice: "cand:0", sci: c.sci, cn: c.cn, target: c.target });
+    if (!c.cn) fillCn(g.id);
+  }
+  markDirty();
+};
+$("#moveChosen").onclick = async () => {
+  if (!state.data || state.moving) return;
+  state.moving = true;
+  try { await moveChosen(); } finally { state.moving = false; state.progress = ""; showCounts(); }
+};
+async function moveChosen() {
+  for (const { id } of state.data.groups) {               // what could not be asked before, or was saved without it
+    const d = state.dec[id], key = String(id);
+    if (names.jobs.has(key)) continue;
+    if (canApply(d)) fillCn(id);
+    else if (lacksSpecies(d) && !/^没有查到|^\d/.test(names.why.get(key) || "")) findSpecies(id, names.old.get(key));
+  }
+  await lookedUp();
+  const todo = state.data.groups.filter(g => canApply(state.dec[g.id]));
+  const n = todo.reduce((a, g) => a + livePhotos(g).length, 0), some = list => `${list.length} 组（${list.slice(0, 8).map(g => `#${g.id}`).join("、")}${list.length > 8 ? "…" : ""}）`;
+  const bare = todo.filter(g => !state.dec[g.id].cn), open = state.data.groups.filter(g => lacksSpecies(state.dec[g.id]));
+  if (!todo.length && open.length) toast(`${some(open)}还没有学名，没有可以移动的组`, { error: true });
+  if (!todo.length || !confirm(`把已选好的 ${todo.length} 组（${n} 张照片）移进各自的物种文件夹？\n之后可在“已移动”里逐组撤销。` +
+      (bare.length ? `\n\n${some(bare)}没有中文名，新建的文件夹只有学名。` : "") + (open.length ? `\n\n${some(open)}还没有学名，这次不移动。` : ""))) return;
+  let ok = 0, photos = 0;
+  const bad = [];
+  showFailed([]);
+  for (const [i, g] of todo.entries()) {
+    if (applying.has(String(g.id)) || state.dec[g.id]?.applied) continue;      // moved by its own button meanwhile
+    const k = livePhotos(g).length;
+    let why = "学名还没有选好";
+    state.progress = `正在移动 ${i + 1}/${todo.length}`; showCounts();
+    if (await applyGroup(g.id, false, reason => { why = reason; })) { ok++; photos += k; }
+    else bad.push({ id: g.id, reason: why });
+  }
+  showFailed(bad);
+  if (bad.length) window.scrollTo({ top: 0 });
+  const done = ok ? `已移动 ${ok} 组（${photos} 张），可在“已移动”里撤销` : "";
+  if (bad.length) toast([done, `${bad.length} 组没有移动，原因见页面上方`].filter(Boolean).join("；"), { error: true });
+  else if (done) toast(done);
+}
+let failed = [];
+/** What went wrong with which groups, one line for each reason; stays until it is closed or they are moved. */
+function showFailed(list) {
+  failed = list;
+  const by = new Map();
+  for (const { id, reason } of list) by.set(reason, [...(by.get(reason) || []), id]);
+  $("#failed").innerHTML = list.length ? `<div class="notice bad"><b>${list.length} 组没有移动：</b><ul>${[...by].map(([reason, ids]) =>
+    `<li>${ids.map(id => `<a href="#" data-failed="${esc(id)}">#${esc(id)}</a>`).join("、")}：${esc(reason)}</li>`).join("")}</ul><button type="button" data-failed="">关闭</button></div>` : "";
+}
+$("#failed").addEventListener("click", e => {
+  const b = e.target.closest("[data-failed]"); if (!b) return;
+  e.preventDefault();
+  if (b.dataset.failed) showGroup(b.dataset.failed); else showFailed([]);
+});
+$("#exportGroups").onclick = e => exportCsv(e.currentTarget);
+$("#exportSpecies").onclick = e => exportCsv(e.currentTarget);
+
+// ---- leaving the page: what is not on disk yet is saved first ----------------------------
+/** The choices of the groups that are not moved, without what the server decides or fills in by itself: small enough for
+ * a request that outlives the page (64 KB). The server keeps the rest as it is (mover.merge_page_save). */
+function openChoices() {
+  const out = {};
+  for (const [id, d] of Object.entries(state.dec)) if (d && !d.applied) out[id] = Object.fromEntries(Object.entries(d).filter(([k]) => k !== "target" && !OWNED.includes(k)));
+  return out;
+}
+const tooBig = () => new Blob([JSON.stringify(openChoices())]).size > 60000;
+function saveLeaving() {
+  if (!state.data || !state.dirty || state.sentRev === state.rev) return;
+  state.sentRev = state.rev;                          // once is enough: hidden, then unloaded
+  post("save", openChoices(), { keepalive: !tooBig() }).catch(() => { state.sentRev = null; });
+}
+async function leave(href) {
+  await lookedUp();
+  if (state.dirty && !await save() && !confirm(`最近的选择没有保存成功：${state.saveError}\n\n仍然离开？`)) return;
+  state.leaving = true;
+  location.href = href;
+}
+document.addEventListener("click", e => {
+  const a = e.target.closest?.('a[href^="/"]');
+  if (!a || a.target || e.button || e.ctrlKey || e.shiftKey || e.metaKey || !state.data || !(state.dirty || names.jobs.size)) return;
+  e.preventDefault();
+  leave(a.href);
+});
+/** The program's window asks before it closes (shell/window.py), then again and again until there is an answer:
+ * "" = everything is saved, null = not yet, else why it cannot be saved. */
+let closing = "";
+function beforeClose(begin = false) {
+  if (!begin || closing === null) return closing;
+  const position = sendPosition();
+  closing = "";
+  if (state.data && (state.dirty || names.jobs.size)) {
+    closing = null;
+    (async () => {
+      await lookedUp();
+      while (state.dirty) if (!await save()) return state.saveError || "未知错误";
+      return "";
+    })().catch(e => e.message).then(why => { closing = why; });
+  } else if (position) { closing = null; position.finally(() => { closing = ""; }); }
+  return closing;
+}
+// Closed or loaded again in a browser. It asks only when the choices cannot be saved.
+window.addEventListener("beforeunload", e => {
+  if (state.dirty && !state.leaving && (state.saveError || tooBig())) { e.preventDefault(); e.returnValue = ""; }
+  else saveLeaving();
+});
+window.addEventListener("pagehide", saveLeaving);
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveLeaving(); });
+
+get("/api/status").then(st => {
+  state.baidu = st.baidu;
+  if (!state.data || !baiduOff()) return;
+  renderBanner();
+  if (state.filter === "pending" && !state.data.groups.some(g => pendingOf(g).length)) $('.filter[data-f="todo"]').click();       // its button is gone
+  else safeRender();
+}).catch(() => {});
+// Browser fallback mode exits when no page calls in; this page may be the only one open.
+const beat = () => api("POST", "/api/heartbeat", {}).catch(() => {});
+beat();
+setInterval(beat, 15000);
+
+load();
+</script>
+</body>
+</html>

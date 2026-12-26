@@ -1,0 +1,13 @@
+.venv*/
+dist/
+build/work/
+.devdata/
+data_bundled/*.sqlite
+*.log
+config.json
+secrets*.json
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/selftest.json

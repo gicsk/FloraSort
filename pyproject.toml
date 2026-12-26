@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "florasort"
+version = "1.0"
+description = "Batch plant identification for photo folders: Pl@ntNet + optional local BioCLIP, checklists and a reference library."
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.12"
+authors = [{ name = "FloraSort contributors" }]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: Microsoft :: Windows",
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+]
+# The main app must never depend on torch / open_clip / pandas: BioCLIP runs in a separate
+# worker interpreter (see src/pbi_worker/requirements.txt).
+dependencies = [
+    "bottle==0.13.4",
+    "pywebview==6.2.1",
+    "numpy>=1.26,<2",
+    "pillow>=10",
+    "pillow-heif>=0.16",
+    "openpyxl>=3.1",
+    "requests>=2.31",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pyinstaller==6.22.3"]
+
+[project.scripts]
+florasort-cli = "florasort.cli:console_main"
+
+[project.gui-scripts]
+FloraSort = "florasort.__main__:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+florasort = ["ui/*", "resources/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]

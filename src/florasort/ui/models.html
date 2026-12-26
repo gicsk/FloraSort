@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>本地模型 · FloraSort</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .model .kv { font-size: 12.5px; }
+  .model .summary { margin: 0; font-size: 13px; }
+  .model details { font-size: 12.5px; color: var(--muted); }
+  .model details summary { cursor: pointer; }
+  .model details .kv { margin: 6px 0; }
+  .model .cite { white-space: normal; word-break: break-word; }
+  #pyExe { flex: 1; min-width: 260px; }
+  .rt-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  ul.cands { margin: 6px 0; padding-left: 0; list-style: none; }
+  ul.cands li { margin: 6px 0; display: block; }
+  ul.cands li button { margin-left: 6px; }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="page-head">
+    <h1>本地模型 BioCLIP</h1>
+    <span class="lead">在本机运行，不消耗额度：辅助分组，在名录范围内排序，并与 Pl@ntNet 合并打分。需要安装运行环境和一个模型。</span>
+  </div>
+
+  <section class="card">
+    <div class="card-head"><h2>这台电脑</h2><span class="spacer"></span>
+      <button type="button" class="ghost" id="hwRefresh">重新检测</button></div>
+    <div class="grid2">
+      <div id="hw"><p class="muted small">正在检测硬件…</p></div>
+      <div id="rec"></div>
+    </div>
+  </section>
+
+  <section class="card" id="runtimeCard">
+    <div class="card-head"><h2>① 运行环境</h2><span id="rtBadge"></span><span class="spacer"></span>
+      <button type="button" class="ghost" id="rtReload">刷新</button></div>
+    <div id="rt"><p class="muted small">正在读取…</p></div>
+    <button type="button" id="rtTest" style="margin-top:8px" hidden>测试</button>
+    <div id="rtJob"></div>
+    <details class="adv" id="rtMore" open><summary hidden>更换或重新安装</summary>
+    <p class="hint">运行环境是装有 torch 和 open_clip 的 Python。电脑上已有的会列在下面，没有就点“安装运行环境”。</p>
+    <details class="hint-more"><summary>装过 CUDA 还要装吗？</summary><p>要。CUDA Toolkit 不是运行环境；GPU 版 torch 自带 CUDA，电脑上只需要 NVIDIA 显卡驱动。</p></details>
+    <div id="rtCands"></div>
+    <div class="rt-acts">
+      <div class="seg" id="variant">
+        <label><input type="radio" name="variant" value="auto" checked>按推荐</label>
+        <label><input type="radio" name="variant" value="cu128">GPU 版（CUDA 12.8）</label>
+        <label><input type="radio" name="variant" value="cpu">CPU 版</label>
+      </div>
+      <button type="button" class="primary" id="rtInstall">安装运行环境</button>
+      <button type="button" class="danger" id="rtRemove">卸载</button>
+    </div>
+    <p class="hint">GPU 版下载约 3 GB，需要 8 GB 空间和 570 以上的 NVIDIA 驱动；CPU 版下载约 0.3 GB，需要 1.5 GB 空间。中断后重试会接着装。安装位置可以在 <a href="/settings.html#bioclip">设置</a> 里改。</p>
+    <details class="adv" id="pyBox">
+      <summary>使用已有的 Python（已经装好 torch 和 open_clip_torch）</summary>
+      <div class="row" style="margin-top:6px">
+        <input type="text" id="pyExe" placeholder="例如 C:\…\.venv\Scripts\python.exe" spellcheck="false">
+        <button type="button" id="pyBrowse" hidden>浏览…</button>
+        <button type="button" class="primary" id="pyUse">校验并使用</button>
+        <button type="button" id="pyClear" hidden title="不再使用这个 Python；有托管运行环境时改用它">停止使用</button>
+      </div>
+      <p class="hint">会运行一次这个 Python 检查 torch 和 open_clip 能否导入，通过后才保存。不会往这个环境里安装任何东西。</p>
+      <div id="pyOut"></div>
+    </details>
+    </details>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>② 模型</h2><span class="spacer"></span>
+      <button type="button" id="scanLocal" title="在指定文件夹里找已经下载过的 BioCLIP 模型文件或模型包，找到的安装时直接复用">在文件夹中查找已有模型…</button>
+      <button type="button" class="ghost" id="mReload">刷新</button></div>
+    <div id="mNote"></div>
+    <p class="hint">以前下载过的模型文件会自动识别、直接复用。放在别的文件夹里的，点右上角“在文件夹中查找已有模型…”。</p>
+    <div id="scanJob"></div>
+    <div class="model-grid" id="models"><p class="muted">正在加载…</p></div>
+    <p class="hint">从 Hugging Face 官方仓库下载，默认走国内镜像 hf-mirror.com，下载后会校验，支持断点续传。安装时只保留植物部分，所以占用比下载量小。</p>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+<script>
+(() => {
+const { $, $$, esc, api, toast, busy } = PBI;
+PBI.shell("models");
+
+const S = { data: null, hw: null, rt: null, jobs: new Map(), rtJob: null, cands: undefined, scanJob: null, open: new Set() };      // open: cards whose details are shown
+const RT_ZH = { none: ["未安装", ""], installing: ["安装中", "info"], ready: ["就绪", "ok"], error: ["出错", "bad"] };
+const SRC_ZH = { managed: "托管安装（数据目录）", config: "已有的 Python（手动指定）", env: "环境变量 PBI_WORKER_PYTHON" };
+
+// ---- hardware -----------------------------------------------------------------------------
+// GET /api/models carries the hardware (free disk measured at the models folder, recommendation
+// against the registry); GET /api/hardware is the fallback when the model endpoints are unavailable.
+const currentHw = () => (S.data && S.data.hardware) || S.hw || null;
+function renderHardware() {
+  const hw = currentHw();
+  $("#hw").innerHTML = hw ? PBI.hardwareHtml(hw) : `<p class="muted small">没有硬件信息。</p>`;
+  const models = (S.data && S.data.models) || [];
+  $("#rec").innerHTML = hw && hw.recommend ? PBI.recommendHtml(hw.recommend, models)
+    : (S.data && S.data.recommended ? `<div class="notice ok">推荐：<b>${esc(S.data.recommended)}</b></div>` : "");
+}
+async function loadHardware(refresh = false) {
+  if (S.data) { if (refresh) await loadModels(true); else renderHardware(); return; }
+  try { S.hw = await api("GET", "/api/hardware" + (refresh ? "?refresh=1" : ""), null, { quiet: true }); }
+  catch (e) { if (!currentHw()) $("#hw").innerHTML = PBI.errorBox(e, "硬件检测"); return; }
+  renderHardware();
+}
+$("#hwRefresh").onclick = e => busy(e.currentTarget, () => loadHardware(true));
+
+// ---- runtime ------------------------------------------------------------------------------
+function renderRuntime() {
+  const rt = S.rt;
+  if (!rt) return;
+  const [label, cls] = RT_ZH[rt.state] || [rt.state || "未知", ""];
+  $("#rtBadge").innerHTML = `<span class="badge ${cls}">${esc(label)}</span>`;
+  const rows = [];
+  if (rt.source) rows.push(["来源", esc(SRC_ZH[rt.source] || rt.source)]);
+  if (rt.python) rows.push(["Python", `<span class="path">${esc(rt.python)}</span>`]);
+  if (rt.torch) rows.push(["torch", esc(rt.torch) + (rt.variant ? ` · ${esc(PBI.VARIANT_ZH[rt.variant] || rt.variant)}` : "")]);
+  if (rt.state === "ready") rows.push(["设备", rt.cuda ? `GPU：${esc(rt.device_name || "NVIDIA")}` : "CPU（没有可用的 CUDA）"]);
+  $("#rt").innerHTML = (rows.length ? `<dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>` : "") +
+    (rt.error ? `<div class="notice bad small">${esc(rt.error)}</div>` : "");
+  const installing = rt.state === "installing" || !!S.rtJob, ready = rt.state === "ready";
+  if (S.rtReady !== ready) {                     // once it is ready, the installation is out of the way
+    S.rtReady = ready;
+    $("#rtMore > summary").hidden = !ready;
+    $("#rtMore").open = !ready;
+  }
+  $("#rtTest").hidden = !ready;
+  $("#rtInstall").disabled = installing;
+  $("#rtInstall").textContent = rt.state === "ready" && rt.source === "managed" ? "重新安装" : rt.state === "error" ? "重试安装" : "安装运行环境";
+  $("#rtTest").disabled = installing;
+  $("#rtRemove").disabled = rt.source !== "managed" || installing;
+  $("#rtRemove").title = rt.source === "managed" ? "删除托管安装的运行环境（不影响模型）" : "只能卸载托管安装的运行环境";
+  if (rt.source === "config" && rt.python && !$("#pyExe").value) $("#pyExe").value = rt.python;
+  $("#pyClear").hidden = rt.source !== "config";
+  if (rt.job_id && !S.rtJob) trackRuntimeJob(rt.job_id, "安装 BioCLIP 运行环境");
+  renderCands();
+}
+
+// ---- Pythons already on this computer (GET /api/runtime/candidates) --------------------------
+function candLine(c) {
+  return `torch ${esc(c.torch || "—")}${c.cuda ? "（GPU 版）" : c.torch ? "（CPU 版）" : ""} · open_clip ${esc(c.open_clip || "—")}` +
+    (c.python_version ? ` · Python ${esc(c.python_version)}` : "");
+}
+function renderCands() {
+  const box = $("#rtCands");
+  if (!box) return;
+  if (S.cands === null) { box.innerHTML = `<p class="muted small">正在查找这台电脑上已有的 Python…</p>`; return; }
+  const list = S.cands || [];
+  const usable = list.filter(c => c.usable), partial = list.filter(c => !c.usable);
+  const rt = S.rt || {};
+  const ready = rt.state === "ready";
+  const curPy = ready ? String(rt.python || "").toLowerCase() : "";
+  list.forEach(c => { c.current = !!curPy && c.python.toLowerCase() === curPy; });
+  $("#rtInstall").classList.toggle("primary", !ready && !usable.length);          // one green button: what is there already comes first
+  let html = "";
+  if (usable.length) {
+    html += `<div class="notice ${ready ? "info" : "ok"} small"><b>在这台电脑上找到 ${usable.length} 个可以直接用的 Python</b>
+      （已装好 torch 和 open_clip）${ready ? "" : "，选一个就不用再下载约 3 GB 的运行环境"}：
+      <ul class="plain cands">${usable.map(c => `<li><span class="path">${esc(c.python)}</span><br>
+        <span class="muted">${candLine(c)}</span>
+        ${c.current ? `<span class="badge ok">正在使用</span>` : `<button type="button" class="sm${ready ? "" : " primary"}" data-use-py="${esc(c.python)}">使用这个</button>`}</li>`).join("")}</ul>
+      <span class="hint">点“使用这个”会启动一次它来检查（第一次导入 torch 可能要十几秒），不会往里面安装任何东西。</span></div>`;
+  }
+  if (partial.length) {
+    html += `<details class="hint-more"><summary>还有 ${partial.length} 个 Python 装了 torch 但不完整</summary><ul>${
+      partial.map(c => `<li><span class="path">${esc(c.python)}</span>：${candLine(c)}。${esc(c.note || "")}</li>`).join("")}</ul></details>`;
+  }
+  if (!list.length) html = `<p class="hint">没有在常见位置（conda、python.org 安装、用户文件夹里的虚拟环境）找到装好 torch 的 Python。
+    可以一键托管安装，或在下面手动指定。</p>`;
+  box.innerHTML = html + `<div class="row" style="margin-top:4px"><button type="button" class="sm ghost" id="candsRefresh">重新查找</button></div>`;
+}
+async function loadCands(refresh = false) {
+  S.cands = null; renderCands();
+  try { S.cands = await api("GET", "/api/runtime/candidates" + (refresh ? "?refresh=1" : ""), null, { quiet: true }); }
+  catch (e) { S.cands = []; }
+  renderCands();
+}
+$("#rtCands").addEventListener("click", async e => {
+  if (e.target.closest("#candsRefresh")) { busy(e.target.closest("button"), () => loadCands(true)); return; }
+  const b = e.target.closest("button[data-use-py]");
+  if (!b) return;
+  await busy(b, async () => {
+    b.textContent = "正在检查…";
+    try {
+      S.rt = await api("POST", "/api/runtime/use-python", { python_exe: b.dataset.usePy }, { quiet: true });
+      toast(`已使用这个 Python：torch ${S.rt.torch || ""}${S.rt.cuda ? `，GPU ${S.rt.device_name || ""}` : "，CPU"}`, "ok", { timeout: 9000 });
+      $("#pyExe").value = b.dataset.usePy;
+      renderRuntime(); renderModels(); PBI.refreshStatus();
+    } catch (err) {
+      toast(`不能使用这个 Python：${err.message}`, "error");
+      b.textContent = "使用这个";
+    }
+  });
+});
+async function loadRuntime() {
+  try { S.rt = await api("GET", "/api/runtime", null, { quiet: true }); }
+  catch (e) { if (!S.rt) { $("#rt").innerHTML = PBI.errorBox(e, "读取运行环境状态"); $("#rtBadge").innerHTML = ""; } return; }
+  renderRuntime(); renderModels();
+}
+
+function trackRuntimeJob(jobId, title, extra = {}) {
+  if (S.rtJob) S.rtJob.stop();
+  S.rtJob = PBI.trackJob($("#rtJob"), jobId, Object.assign({ title, onEnd: () => { S.rtJob = null; loadRuntime(); PBI.refreshStatus(); } }, extra));
+  renderRuntime();
+}
+$("#rtInstall").onclick = e => busy(e.currentTarget, async () => {
+  const variant = ($("input[name=variant]:checked") || {}).value || "auto";
+  if (S.rt && S.rt.state === "ready" && !confirm("运行环境已经就绪。确定重新安装吗？")) return;
+  const r = await api("POST", "/api/runtime/install", { variant });
+  trackRuntimeJob(r.job_id, "安装 BioCLIP 运行环境", { doneToast: "运行环境安装完成" });
+});
+$("#rtTest").onclick = e => busy(e.currentTarget, async () => {
+  const r = await api("POST", "/api/runtime/test", {});
+  trackRuntimeJob(r.job_id, "测试运行环境", { onDone: job => {
+    const x = job.result || {};
+    const dev = x.device === "cuda" ? `GPU${x.device_name ? ` ${x.device_name}` : ""}` : (x.device || "").toUpperCase();
+    toast(!x.model_id && x.load_s == null ? `运行环境正常（${dev}）；还没有可用的模型，装好模型后可以再测一次`
+      : `测试通过：${dev}，加载 ${x.load_s ?? "—"} 秒` + (x.img_s != null ? `，每张约 ${x.img_s} 秒` : "") +
+        (x.top1 ? `，样图识别为 ${x.top1}` : ""), "ok", { timeout: 12000 });
+  } });
+});
+$("#rtRemove").onclick = e => {
+  if (!confirm("卸载托管安装的运行环境？已下载的模型会保留，以后可以重新安装运行环境。")) return;
+  busy(e.currentTarget, async () => { await api("DELETE", "/api/runtime"); toast("已卸载运行环境"); await loadRuntime(); PBI.refreshStatus(); });
+};
+$("#rtReload").onclick = e => busy(e.currentTarget, loadRuntime);
+
+const pv = () => (window.pywebview && window.pywebview.api && window.pywebview.api.pick_files) ? window.pywebview.api : null;
+function syncBrowse() { $("#pyBrowse").hidden = !pv(); }
+window.addEventListener("pywebviewready", syncBrowse);
+syncBrowse();
+$("#pyBrowse").onclick = async () => {
+  const api_ = pv();
+  if (!api_) return;
+  try {
+    const r = await api_.pick_files("选择 python.exe", ["Python (*.exe)"], false);
+    const p = Array.isArray(r) ? r[0] : r;
+    if (p) $("#pyExe").value = p;
+  } catch (e) { toast("无法打开文件对话框，请直接粘贴路径", "warn"); }
+};
+$("#pyUse").onclick = e => busy(e.currentTarget, async () => {
+  const exe = PBI.stripQuotes($("#pyExe").value);
+  $("#pyExe").value = exe;
+  if (!exe) { toast("请填 python.exe 的完整路径", "warn"); return; }
+  $("#pyOut").innerHTML = `<p class="muted small">正在检查（第一次导入 torch 可能要十几秒）…</p>`;
+  try {
+    S.rt = await api("POST", "/api/runtime/use-python", { python_exe: exe }, { quiet: true });
+    $("#pyOut").innerHTML = `<div class="notice ok small">可以使用：torch ${esc(S.rt.torch || "")}${S.rt.cuda ? `，GPU ${esc(S.rt.device_name || "")}` : "，CPU"}。</div>`;
+    renderRuntime(); renderModels(); PBI.refreshStatus();
+  } catch (err) {
+    $("#pyOut").innerHTML = `<div class="notice bad small">不能使用这个 Python：${esc(err.message)}${err.detail ? `<div class="mono">${esc(err.detail)}</div>` : ""}</div>`;
+  }
+});
+$("#pyClear").onclick = e => {
+  if (!confirm("不再使用这个 Python？不会改动它本身；有托管运行环境时改用托管的。")) return;
+  busy(e.currentTarget, async () => {
+    S.rt = await api("POST", "/api/runtime/use-python", { python_exe: null });
+    $("#pyExe").value = ""; $("#pyOut").innerHTML = "";
+    toast("已停止使用这个 Python"); renderRuntime(); renderModels(); PBI.refreshStatus();
+  });
+};
+
+// ---- models -------------------------------------------------------------------------------
+function modelCard(m, ctx) {
+  const lv = m.fit || ctx.levels[m.id] || {};
+  const st = m.state || "not_installed";
+  const busyInstall = st === "installing" || (ctx.jobs.has(m.id) && !ctx.jobs.get(m.id).ended);
+  const peak = m.install_peak_mb || 0;
+  const disk = (ctx.hw && ctx.hw.disk_free_mb) || 0;
+  const rows = [["大小", `下载 ${PBI.fmtMB(m.download_mb)}，安装后 ${PBI.fmtMB(m.disk_mb)}`]];
+  const more = [["建议配置", esc(m.recommended_hw || PBI.modelReqText(m) || "—")]];           // folded
+  if (m.speed_note) more.push(["速度", esc(m.speed_note)]);
+  if (m.n_plants) more.push(["覆盖", `约 ${PBI.fmtNum(Math.round(m.n_plants / 1000) / 10)} 万种植物`]);
+  if (peak) more.push(["安装时占用", `最多约 ${PBI.fmtMB(peak)}`]);
+  if (m.arch || m.dim) more.push(["结构", `${esc(m.arch || "")}${m.dim ? ` · ${esc(m.dim)} 维` : ""}`]);
+  if (lv.note) rows.push(["这台电脑", `<span class="${lv.level === "not_recommended" ? "err-text" : lv.level === "slow" ? "warn-text" : "ok-text"}">${esc(lv.note)}</span>`]);
+  if (st === "installed" && m.installed_at) more.push(["安装于", esc(PBI.fmtTime(m.installed_at))]);
+  if ((st === "partial" || st === "installing") && m.partial_mb) rows.push(["已下载", `${PBI.fmtMB(m.partial_mb)}（可续传）`]);
+  const loc = m.local || null;
+  const allLocal = !!loc && (loc.pack || (loc.total && loc.found === loc.total));
+  if (loc && st !== "installed" && loc.pack) {
+    rows.push(["本机已有", `<span class="ok-text">完整的模型包</span><br><span class="muted path">${esc(loc.path || "")}</span><br>` +
+      `<span class="muted">还没装进本软件：点下面“从本机安装”，${loc.same_drive ? "同一磁盘用硬链接，几秒完成、不多占空间" : "会复制过来（不同磁盘，需要几分钟）"}，不用下载</span>`]);
+  } else if (loc && st !== "installed" && loc.found) {
+    rows.push(["本机已有", `<span class="ok-text">${loc.found}/${loc.total} 个文件（${PBI.fmtMB(loc.found_mb)}）` +
+      `，来自${esc((loc.sources || []).join("、"))}</span><br><span class="muted">` +
+      (allLocal ? "安装时直接复用，不用下载" : `安装时复用这些文件，只需再下载 ${PBI.fmtMB(loc.missing_mb)}`) + `</span>`]);
+  }
+  const acts = [];
+  if (st === "installed") {
+    if (!m.active) acts.push(`<button type="button" class="${m.id === ctx.rec ? "primary" : ""}" data-act="activate">设为当前</button>`);
+    acts.push(`<button type="button" class="danger" data-act="remove">删除</button>`);
+  } else if (!busyInstall) {
+    const label = allLocal ? "从本机安装" : st === "partial" ? "继续下载" : (loc && loc.found) ? "安装（部分从本机复用）" : "下载安装";
+    acts.push(`<button type="button" class="${m.id === ctx.rec || allLocal ? "primary" : ""}" data-act="install">${label}</button>`);
+    if (st === "partial") acts.push(`<button type="button" class="danger" data-act="remove">删除已下载部分</button>`);
+  }
+  const diskWarn = st !== "installed" && peak && disk && disk < peak
+    ? `<div class="notice warn small">磁盘剩余 ${PBI.fmtMB(disk)}，不够安装（约需 ${PBI.fmtMB(peak)}）。可以在设置里把模型目录改到其他磁盘。</div>` : "";
+  const dl = list => `<dl class="kv">${list.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+  return `<div class="card model${m.active ? " active" : ""}${m.id === ctx.rec ? " rec" : ""}" data-id="${esc(m.id)}">
+    <div class="title">${esc(m.title || m.id)}</div>
+    <div class="row">${PBI.modelBadges(m, ctx.rec)}
+      <span class="badge ${st === "installed" ? "ok" : st === "partial" ? "warn" : st === "installing" ? "info" : ""}">${esc(PBI.MODEL_STATE_ZH[st] || st)}</span></div>
+    ${m.summary ? `<p class="summary">${esc(m.summary)}</p>` : ""}
+    ${dl(rows)}
+    ${diskWarn}
+    <div class="jobslot"></div>
+    <div class="acts">${acts.join("")}</div>
+    <details${S.open.has(m.id) ? " open" : ""}><summary>配置要求、速度和许可</summary>
+      ${dl(more)}
+      <p class="cite">许可：${esc(m.license || "—")}${/^https?:\/\//i.test(m.homepage || "") ? ` · <a href="${esc(m.homepage)}" target="_blank" rel="noopener noreferrer">模型主页</a>` : ""}</p>
+      ${m.citation ? `<p class="cite">${esc(m.citation)}</p>` : ""}
+    </details>
+  </div>`;
+}
+
+function renderModels() {
+  const d = S.data;
+  if (!d) return;
+  const list = Array.isArray(d.models) ? d.models : [];
+  const hw = currentHw();
+  const rec = (hw && hw.recommend && hw.recommend.model_id !== undefined) ? hw.recommend.model_id : d.recommended;
+  const ctx = { levels: (hw && hw.recommend && hw.recommend.models) || {}, rec, hw, jobs: S.jobs };
+  const rt = S.rt || d.runtime || {};
+  $("#mNote").innerHTML = rt.state && rt.state !== "ready"
+    ? `<div class="notice info small">模型可以先安装，等 ① 运行环境就绪后才能使用。</div>` : "";
+  $("#models").innerHTML = list.length ? list.map(m => modelCard(m, ctx)).join("") : `<p class="muted">模型注册表是空的。</p>`;
+  // Re-attach the live job panels to the freshly rendered cards.
+  for (const [id, j] of S.jobs) {
+    const slot = $(`.model[data-id="${CSS.escape(id)}"] .jobslot`);
+    if (slot) slot.appendChild(j.el);
+  }
+}
+
+async function loadModels(refreshHw = false) {
+  try { S.data = await api("GET", "/api/models" + (refreshHw ? "?refresh=1" : ""), null, { quiet: true }); }
+  catch (e) { $("#models").innerHTML = PBI.errorBox(e, "读取模型列表"); return; }
+  if (!S.rt && S.data.runtime) { S.rt = S.data.runtime; renderRuntime(); }
+  renderHardware();
+  for (const m of S.data.models || []) if (m.job_id && !S.jobs.has(m.id)) trackModelJob(m.id, m.job_id, m.title);
+  renderModels();
+}
+
+function trackModelJob(id, jobId, title) {
+  const old = S.jobs.get(id);
+  if (old) { old.poll && old.poll.stop(); old.el.remove(); }
+  const el = document.createElement("div");
+  const entry = { el, poll: null };
+  S.jobs.set(id, entry);
+  entry.poll = PBI.trackJob(el, jobId, { title: `安装 ${title || id}`, doneToast: `${title || id} 安装完成`,
+    onEnd: job => { entry.ended = true;
+                    if (job.state === "done" && S.jobs.get(id) === entry) { S.jobs.delete(id); el.remove(); }
+                    loadModels(); PBI.refreshStatus(); } });
+}
+
+document.addEventListener("toggle", e => {                    // stays open when the cards are drawn again
+  const id = e.target.closest?.(".model")?.dataset.id;
+  if (!id || e.target.closest(".jobslot")) return;
+  if (e.target.open) S.open.add(id); else S.open.delete(id);
+}, true);
+$("#models").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const id = b.closest(".model").dataset.id;
+  const m = ((S.data && S.data.models) || []).find(x => x.id === id) || { id };
+  const url = `/api/models/${encodeURIComponent(id)}`;
+  const act = b.dataset.act;
+  if (act === "install") {
+    if (m.experimental && !confirm(`${m.title || id} 是实验性模型：融合参数未校准，需要较大显存。仍然下载（约 ${PBI.fmtMB(m.download_mb)}）？`)) return;
+    await busy(b, async () => {
+      const r = await api("POST", `${url}/install`, { keep_raw: false });
+      trackModelJob(id, r.job_id, m.title);
+      m.state = "installing";
+      renderModels();
+      toast("已开始在后台下载，可以离开这个页面", "ok");
+    });
+  } else if (act === "activate") {
+    await busy(b, async () => { await api("POST", `${url}/activate`, {}); toast(`已设为当前模型：${m.title || id}（下次识别时加载）`, "ok"); await loadModels(); PBI.refreshStatus(); });
+  } else if (act === "remove") {
+    const msg = m.state === "partial" ? `删除 ${m.title || id} 已下载的部分？` :
+      `删除模型 ${m.title || id}？\n\n会释放约 ${PBI.fmtMB(m.disk_mb)} 磁盘；用它生成的学习层和图库特征缓存会保留，重新安装后可继续用。` +
+      (m.active ? "\n\n这是当前模型，删除后 BioCLIP 将不可用，直到选用其他模型。" : "");
+    if (!confirm(msg)) return;
+    await busy(b, async () => { await api("DELETE", url); toast("已删除"); await loadModels(); PBI.refreshStatus(); });
+  }
+});
+$("#mReload").onclick = e => busy(e.currentTarget, loadModels);
+$("#scanLocal").onclick = e => busy(e.currentTarget, async () => {
+  const folder = await PBI.pickFolder("选择放有 BioCLIP 模型文件的文件夹（会连同子文件夹一起查找）");
+  if (!folder) return;
+  const r = await api("POST", "/api/models/scan-local", { folder });
+  PBI.trackJob($("#scanJob"), r.job_id, { title: "在文件夹中查找已有模型",
+    doneToast: job => {
+      const x = job.result || {};
+      const title = id => (((S.data && S.data.models) || []).find(m => m.id === id) || {}).title || id;
+      const names = Object.entries(x.models || {}).filter(([, s]) => s && (s.pack || s.found))
+        .map(([id, s]) => `${title(id)} ${s.pack ? "完整模型包" : `${s.found}/${s.total} 个文件`}`);
+      return names.length ? `找到：${names.join("，")}。还没装进来：请在对应卡片上点“从本机安装”或“安装”。`
+                          : "没有在这个文件夹里找到 BioCLIP 模型文件";
+    },
+    onEnd: () => loadModels() });
+});
+
+async function attachRunningJobs() {
+  let jobs = [];
+  try { jobs = await api("GET", "/api/jobs?active=1", null, { quiet: true }); } catch (e) { return; }
+  for (const j of Array.isArray(jobs) ? jobs : []) {
+    if ((j.kind === "runtime_install" || j.kind === "runtime_test") && !S.rtJob) trackRuntimeJob(j.id, j.title);
+    const mid = j.meta && j.meta.model_id;
+    if (j.kind === "model_install" && mid && !S.jobs.has(mid)) { trackModelJob(mid, j.id, mid); renderModels(); }
+  }
+}
+
+(async () => {
+  await Promise.all([loadModels(), loadRuntime()]);
+  attachRunningJobs();
+  loadHardware(false);
+  loadCands(false);
+})();
+})();
+</script>
+</body>
+</html>

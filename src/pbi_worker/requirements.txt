@@ -1,0 +1,9 @@
+# Runtime requirements of the external BioCLIP worker (src/pbi_worker).
+# torch / torchvision are installed separately from local wheels (cu128 or cpu),
+# see resources/runtime_manifest.json; the worker needs torch >= 2.4 for torch.cuda.OutOfMemoryError
+# and weights_only checkpoint loading.
+torch>=2.4
+torchvision
+open_clip_torch==3.3.0
+pillow
+numpy<3

@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考图库 · FloraSort</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .emb-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #buildForm .field { grid-template-columns: 120px minmax(0, 1fr); }
+  td .red-note { display: block; }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="page-head">
+    <h1>参考图库</h1>
+    <span class="lead">你已经鉴定好的照片，文件名或文件夹名需包含学名（如“Cymbidium ensifolium 建兰”）。用来补中文名、给相似的种加分、生成学习层。程序只读取，不改动这些文件。</span>
+  </div>
+
+  <div id="noBioclip"></div>
+
+  <section class="card">
+    <div class="card-head"><h2>图库位置</h2></div>
+    <h3>根目录</h3>
+    <div id="roots"></div>
+    <div class="field">
+      <label for="exclude">排除的文件夹名</label>
+      <div class="ctl"><input type="text" id="exclude" class="wide" placeholder="未鉴定">
+        <span class="hint">跳过这些名称的文件夹，多个用逗号分隔。“未鉴定”也会跳过“0 未鉴定”。</span></div>
+    </div>
+    <div class="row end"><button type="button" id="saveCfg">保存</button><button type="button" class="primary" id="saveScan">保存并扫描</button></div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>扫描和特征</h2><span class="spacer"></span>
+      <button type="button" id="scanBtn">扫描图库</button>
+      <button type="button" class="primary" id="embedBtn">计算特征</button></div>
+    <div id="libStats"><p class="muted">正在加载…</p></div>
+    <div id="libJobs"></div>
+    <div id="unparsed"></div>
+  </section>
+
+  <section class="card" id="layers">
+    <div class="card-head"><h2>学习层</h2><span class="spacer"></span>
+      <button class="ghost" id="reloadLayers" type="button">刷新</button></div>
+    <p class="hint" style="margin-top:0">用图库照片训练的小分类层，适合反复调查同一地点：图库里有的种认得更准，没有的种偶尔会被认成相近的种。新建批次时选用，默认不用；它给出结果的组标“未校准”，置信度只作参考。换了 BioCLIP 模型要重新生成。</p>
+    <div id="layerList"><p class="muted">正在加载…</p></div>
+
+    <div class="grid2" style="margin-top:12px">
+      <div id="buildForm">
+        <h3>从图库生成</h3>
+        <div class="field"><label for="lName">名称</label><div class="ctl"><input type="text" id="lName" class="wide" placeholder="例如：云开山 2021"></div></div>
+        <details class="adv" id="lMore"><summary>高级：照片比重、阈值、权重</summary>
+        <div class="field"><label for="lAlpha">照片比重</label><div class="ctl"><input type="number" id="lAlpha" value="1.0" min="0" step="0.1">
+          <span class="hint">照片特征相对文本特征的比重（alpha）。</span></div></div>
+        <div class="field"><label for="lThr">阈值</label><div class="ctl"><input type="number" id="lThr" value="0.98" min="0" max="1" step="0.01">
+          <span class="hint">最高概率不到阈值时这一层不给结果。</span></div></div>
+        <div class="field"><label for="lW">权重</label><div class="ctl"><input type="number" id="lW" value="1.5" min="0" step="0.5">
+          <span class="hint">融合时的权重（Pl@ntNet 为 1.0）。</span></div></div>
+        </details>
+        <div class="row"><button type="button" class="primary" id="buildBtn">生成学习层</button><span class="hint" id="buildNote"></span></div>
+        <div id="buildJob"></div>
+      </div>
+      <div>
+        <h3>导入</h3>
+        <p class="hint">导入别人分享的学习层（<code>.pbilayer.npz</code>，最大 300 MB）。只能配合生成它的那个 BioCLIP 模型使用。</p>
+        <div id="layerDrop"></div>
+        <div id="importOut"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+<script>
+(() => {
+const { $, $$, esc, api, toast, busy } = PBI;
+PBI.shell("library");
+
+const S = { lib: null, layers: [], model: null, bioclipReady: false, roots: null, off: false };
+const noModel = () => S.off ? "本地模型在“设置”里关闭了" : "需要先安装并选用本地模型";
+
+PBI.onStatus(st => {
+  const b = st.bioclip || {};
+  const model = b.runtime === "ready" && b.available !== false ? (b.active_model || null) : null;
+  const off = b.enabled === false, changed = model !== S.model || off !== S.off;
+  S.model = model; S.bioclipReady = !!model; S.off = off;
+  $("#noBioclip").innerHTML = S.bioclipReady ? "" : `<div class="notice info">` + (off
+    ? `本地模型在 <a href="/settings.html#bioclip">设置</a> 里关闭了：图库现在只用来补中文名。`
+    : `还没有可用的本地模型：图库现在只用来补中文名。<a href="/models.html">安装本地模型</a> 后，还能给相似的种加分、生成学习层。`) + `</div>`;
+  if (changed) { renderStats(); renderLayers(); }
+});
+
+// ---- config -----------------------------------------------------------------------------------
+async function loadLibrary() {
+  try { S.lib = await api("GET", "/api/library", null, { quiet: true }); }
+  catch (e) { S.lib = null; $("#libStats").innerHTML = PBI.errorBox(e, "读取图库"); }
+  const lib = S.lib || { roots: [], exclude: ["未鉴定"] };
+  if (!S.roots) S.roots = PBI.pathList($("#roots"), [], { pickTitle: "选择参考图库根目录" });
+  if (!isEdited()) {                             // also read again when a scan ends: what is not saved yet stays
+    S.roots.set(lib.roots || []);
+    $("#exclude").value = (lib.exclude || []).join(", ");
+    S.stored = form();
+  }
+  renderStats();
+}
+
+const exclude = () => $("#exclude").value.split(/[,，;；\n]/).map(s => s.trim()).filter(Boolean);
+const form = () => JSON.stringify([S.roots.get(), exclude()]);
+const isEdited = () => S.stored !== undefined && (S.roots.typed() || form() !== S.stored);        // typed() first: form() adds that text
+const hasRoots = () => S.roots.get().length > 0 || (toast("请先添加图库文件夹", "warn"), false);
+async function saveCfg() {
+  S.lib = await api("PUT", "/api/library", { roots: S.roots.get(), exclude: exclude() });       // the stored archive_root stays
+  S.roots.set(S.lib.roots || S.roots.get());
+  S.stored = form();
+  renderStats();
+}
+$("#saveCfg").onclick = e => busy(e.currentTarget, async () => {
+  await saveCfg();
+  toast("已保存。改了根目录或排除名单后，请重新扫描。", "ok");
+});
+$("#saveScan").onclick = e => hasRoots() && busy(e.currentTarget, async () => { await saveCfg(); await scan(); });
+
+// ---- stats / scan / embed -----------------------------------------------------------------
+function renderStats() {
+  const lib = S.lib, can = S.bioclipReady && lib && lib.scanned;
+  $("#buildBtn").disabled = !can;
+  $("#buildNote").textContent = !S.bioclipReady ? noModel() : !can ? "请先扫描图库" : `用 ${PBI.modelName(S.model)} 和图库照片生成；会先补算缺的图库特征`;
+  if (!lib) return;
+  const emb = lib.embedded && typeof lib.embedded === "object" ? lib.embedded : {};
+  const cur = S.model ? (emb[S.model] || 0) : null;
+  const embHtml = Object.keys(emb).length
+    ? Object.entries(emb).map(([m, n]) => `<span class="badge ${m === S.model ? (n >= (lib.photos || 0) ? "ok" : "warn") : ""}">${esc(PBI.modelName(m))}：${PBI.fmtNum(n)} 张</span>`).join("")
+    : `<span class="muted small">还没有计算过</span>`;
+  $("#libStats").innerHTML = !lib.scanned
+    ? `<div class="empty"><b>还没有扫描过</b>${(lib.roots || []).length ? "点右上角“扫描图库”。" : "先在上面添加根目录并保存，再扫描。"}</div>`
+    : `<div class="stats">
+        <div class="stat"><b>${PBI.fmtNum(lib.photos)}</b><span>张有学名的照片</span></div>
+        <div class="stat"><b>${PBI.fmtNum(lib.species)}</b><span>个物种</span></div>
+        <div class="stat"><b>${PBI.fmtNum(lib.n_unlabeled)}</b><span>张读不出学名</span></div>
+        ${lib.skipped_cloud_only ? `<div class="stat"><b class="warn-text">${PBI.fmtNum(lib.skipped_cloud_only)}</b><span>张只在云端（已跳过）</span></div>` : ""}
+      </div>
+      <p class="hint">上次扫描：${esc(PBI.fmtTime(lib.scanned))}</p>
+      <div class="emb-row small"><span>已计算特征：</span>${embHtml}</div>
+      ${S.model ? `<p class="hint">当前模型 <b>${esc(PBI.modelName(S.model))}</b>：已计算 ${PBI.fmtNum(cur)} / ${PBI.fmtNum(lib.photos)} 张。` +
+        `“计算特征”只算缺的照片，结果缓存在本机。</p>` : ""}`;
+  $("#embedBtn").disabled = !S.model || !lib.scanned;
+  $("#embedBtn").title = !S.model ? noModel() : !lib.scanned ? "请先扫描图库" : `用 ${PBI.modelName(S.model)} 计算图库照片的图像特征`;
+  $("#embedBtn").textContent = S.model ? `计算特征（${PBI.modelName(S.model)}）` : "计算特征";
+  const dirs = Array.isArray(lib.unparsed_dirs) ? lib.unparsed_dirs : [];
+  $("#unparsed").innerHTML = dirs.length ? `<details class="adv"><summary>读不出学名的文件夹（${dirs.length}${dirs.length >= 200 ? "+，最多列 200 个" : ""}）</summary>
+      <p class="hint">这些文件夹里有照片，但照片名、这个文件夹和所有上级文件夹的名字里都读不出学名（没有二名法学名，或者只有查不到的中文名、拼错的学名），
+        所以没有收进图库。把文件夹改成“学名 中文名”（或导入含这个中文名的名录）后重新扫描即可。</p>
+      <ul class="plist">${dirs.map(d => `<li><span class="path">${esc(d)}</span><button type="button" class="sm ghost" data-open="${esc(d)}">打开</button></li>`).join("")}</ul></details>` : "";
+}
+$("#unparsed").addEventListener("click", e => {
+  const b = e.target.closest("button[data-open]");
+  if (b) PBI.openPath(b.dataset.open).catch(() => {});
+});
+
+function jobBox() { const box = document.createElement("div"); $("#libJobs").prepend(box); return box; }
+$("#scanBtn").onclick = e => hasRoots() && busy(e.currentTarget, async () => {
+  if (S.lib && isEdited()) await saveCfg();                  // what is shown above is what is scanned
+  await scan();
+});
+async function scan() {
+  const r = await api("POST", "/api/library/scan", {});
+  PBI.trackJob(jobBox(), r.job_id, { title: "扫描参考图库", onEnd: () => { loadLibrary(); PBI.refreshStatus(); },
+    doneToast: j => { const x = j.result || {}; return `扫描完成：${PBI.fmtNum(x.photos ?? x.n_files)} 张照片，${PBI.fmtNum(x.species)} 个物种`; } });
+}
+$("#embedBtn").onclick = e => busy(e.currentTarget, async () => {
+  const r = await api("POST", "/api/library/embed", {});
+  PBI.trackJob(jobBox(), r.job_id, { title: `计算图库特征（${PBI.modelName(S.model)}）`, onEnd: loadLibrary, doneToast: "图库特征计算完成" });
+});
+
+// ---- layers -------------------------------------------------------------------------------
+async function loadLayers() {
+  try { const l = await api("GET", "/api/layers", null, { quiet: true }); S.layers = Array.isArray(l) ? l : []; S.layerErr = null; }
+  catch (e) { S.layers = []; S.layerErr = e; }
+  renderLayers();
+}
+function renderLayers() {
+  if (S.layerErr) { $("#layerList").innerHTML = PBI.errorBox(S.layerErr, "读取学习层"); }
+  else if (!S.layers.length) {
+    $("#layerList").innerHTML = `<p class="muted small">还没有学习层。</p>`;
+  } else {
+    $("#layerList").innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr>
+        <th>名称</th><th>类型</th><th>模型</th><th class="num">物种</th><th class="num">照片</th><th class="num">阈值</th><th class="num">权重</th><th>生成时间</th><th></th>
+      </tr></thead><tbody>${S.layers.map(l => `<tr data-id="${esc(l.id)}">
+        <td><b>${esc(l.name || l.id)}</b>${l.compatible === false
+          ? `<span class="red-note">与当前模型${S.model ? `（${esc(PBI.modelName(S.model))}）` : ""}不匹配，新建批次时不能选；请换回 ${esc(PBI.modelName(l.model_id))} 或重新生成</span>` : ""}</td>
+        <td>${l.kind === "linear" ? "线性头" : l.kind === "prototype" ? "原型" : esc(l.kind)}</td>
+        <td class="${l.compatible === false ? "err-text" : ""}">${esc(PBI.modelName(l.model_id))}${l.dim ? ` <span class="muted small">${esc(l.dim)} 维</span>` : ""}</td>
+        <td class="num">${PBI.fmtNum(l.n_species)}</td><td class="num">${PBI.fmtNum(l.n_photos)}</td>
+        <td class="num">${esc(l.threshold ?? "—")}</td><td class="num">${esc(l.weight ?? "—")}</td>
+        <td>${esc(PBI.fmtTime(l.created))}</td>
+        <td class="act"><button class="sm" data-act="export" title="导出到数据目录的 exports 文件夹">导出</button>
+          <button class="sm" data-act="exportTo">导出到…</button>
+          <button class="sm danger" data-act="delete">删除</button></td></tr>`).join("")}</tbody></table></div>`;
+  }
+}
+
+$("#layerList").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-act]");
+  if (!b) return;
+  const id = b.closest("tr").dataset.id;
+  const l = S.layers.find(x => x.id === id);
+  if (!l) return;
+  const act = b.dataset.act;
+  if (act === "export" || act === "exportTo") {
+    let dest = null;
+    if (act === "exportTo") { dest = await PBI.pickFolder("选择导出位置"); if (!dest) return; }
+    await busy(b, async () => {
+      const r = await api("POST", `/api/layers/${encodeURIComponent(id)}/export`, { dest_dir: dest });
+      toast(`已导出：${r.path}`, "ok", { action: { label: "打开文件夹", fn: () => PBI.openPath(String(r.path).replace(/[\\/][^\\/]*$/, "")).catch(() => {}) } });
+    });
+  } else if (act === "delete") {
+    if (!confirm(`删除学习层“${l.name || id}”？此操作不能撤销（可以先导出备份）。`)) return;
+    await busy(b, async () => { await api("DELETE", `/api/layers/${encodeURIComponent(id)}`); toast("已删除学习层"); await loadLayers(); });
+  }
+});
+$("#reloadLayers").onclick = () => loadLayers();
+
+$("#buildBtn").onclick = e => busy(e.currentTarget, async () => {
+  const num = (sel, d) => { const v = parseFloat($(sel).value); return Number.isFinite(v) ? v : d; };
+  const name = $("#lName").value.trim();
+  if (!name) { toast("请给学习层起个名字", "warn"); $("#lName").focus(); return; }
+  const thr = num("#lThr", 0.98);
+  if (thr < 0 || thr > 1) { toast("阈值应在 0 到 1 之间", "warn"); $("#lMore").open = true; $("#lThr").focus(); return; }
+  const r = await api("POST", "/api/layers/build", { name, alpha: num("#lAlpha", 1.0), threshold: thr, weight: num("#lW", 1.5) });
+  PBI.trackJob($("#buildJob"), r.job_id, { title: `生成学习层：${name}`, doneToast: "学习层已生成", onEnd: () => { loadLayers(); loadLibrary(); } });       // it computes features too
+});
+
+PBI.dropZone($("#layerDrop"), { accept: ".npz", label: "把 .pbilayer.npz 拖到这里，或", onFile: async file => {
+  if (!/\.npz$/i.test(file.name)) { toast("只能导入 .pbilayer.npz 文件", "error"); return; }
+  if (file.size > 300 * 1024 * 1024) { toast("文件超过 300 MB", "error"); return; }
+  $("#importOut").innerHTML = `<p class="muted small">正在导入并校验…</p>`;
+  let r;
+  try { r = await PBI.upload("/api/layers/import", file); }
+  catch (err) { $("#importOut").innerHTML = PBI.errorBox(err, "导入学习层"); return; }
+  $("#importOut").innerHTML = `<div class="notice ${r.compatible === false ? "warn" : "ok"} small">已导入“${esc(r.name || r.id)}”（${esc(PBI.modelName(r.model_id))}，${PBI.fmtNum(r.n_species)} 种）。${
+    r.compatible === false ? "它和当前模型不匹配，换回对应模型后才能使用。" : ""}</div>`;
+  loadLayers();
+} });
+
+loadLibrary();
+loadLayers();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>首次设置 · FloraSort</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .page { max-width: 900px; }
+  .step-body p { margin: 6px 0; }
+  .choice .t { font-weight: 600; }
+  .choice .d { grid-column: 2; color: var(--muted); font-size: 12.5px; }
+  .choice .d b { color: var(--ink); font-weight: 500; }
+  #mdlJobs:empty { display: none; }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="page-head">
+    <h1>欢迎使用 FloraSort</h1>
+    <span class="lead">四步完成设置。用不到的步骤直接点“下一步”，以后随时能改。</span>
+    <span class="spacer"></span>
+    <button class="ghost" id="skipAll" type="button">跳过向导</button>
+  </div>
+
+  <ol class="stepper" id="stepper">
+    <li data-go="0">Pl@ntNet key</li>
+    <li data-go="1">本地模型</li>
+    <li data-go="2">参考图库</li>
+    <li data-go="3">导入名录</li>
+  </ol>
+
+  <!-- 1. Pl@ntNet -->
+  <section class="card step" data-step="0">
+    <h2>① Pl@ntNet API key</h2>
+    <div class="step-body">
+      <p>主要的在线识别来源。免费注册后每天 500 次，每组照片用 1 次。</p>
+      <ol class="howto">
+        <li>打开 <a href="https://my.plantnet.org/" target="_blank" rel="noopener noreferrer">my.plantnet.org</a>，用邮箱注册并登录；</li>
+        <li>在账户页面找到 API key（“Your API key”），点复制；</li>
+        <li>粘贴到下面，点“测试并保存”（测试不消耗识别额度）。</li>
+      </ol>
+      <div class="notice info small">照片上传前会缩小，并<b>去掉 GPS 等全部 EXIF 信息</b>。key 加密保存在本机。</div>
+      <div id="pnKey"></div>
+    </div>
+    <div class="step-actions"><span class="spacer"></span>
+      <button type="button" class="primary" data-nav="next">下一步</button></div>
+  </section>
+
+  <!-- 2. BioCLIP -->
+  <section class="card step" data-step="1" hidden>
+    <h2>② 本地模型 BioCLIP（可选）</h2>
+    <div class="step-body">
+      <p>BioCLIP 在本机运行，不消耗额度：把同一株的照片分到一组，在名录范围内排序，并与 Pl@ntNet 合并打分。不安装也能使用，但分组准确度较低。</p>
+      <div class="grid2">
+        <div><h3>这台电脑</h3><div id="hw"><p class="muted small">正在检测硬件（最多约 5 秒）…</p></div></div>
+        <div><h3>建议</h3><div id="rec"></div><div id="rtState" class="small"></div></div>
+      </div>
+      <h3>选择模型</h3>
+      <div id="mdlChoices"><p class="muted small">正在读取模型列表…</p></div>
+      <div class="row" style="margin-top:8px">
+        <button type="button" class="primary" id="mdlInstall">下载并安装</button>
+        <span class="hint" id="mdlNote">下载在后台进行，可以先继续下一步。</span>
+      </div>
+      <p class="hint">已有的模型文件和运行环境会自动检测并复用，不重复下载。未检测到的，可以到 <a href="/models.html">本地模型</a> 页指定。</p>
+      <div id="mdlJobs"></div>
+    </div>
+    <div class="step-actions"><button type="button" data-nav="back">上一步</button><span class="spacer"></span>
+      <button type="button" class="primary" data-nav="next">下一步</button></div>
+  </section>
+
+  <!-- 3. Library -->
+  <section class="card step" data-step="2" hidden>
+    <h2>③ 参考图库（可选）</h2>
+    <div class="step-body">
+      <p>你已经鉴定好的照片，文件名或文件夹名需包含学名，例如“兰科 Orchidaceae\Cymbidium ensifolium 建兰”。用来补中文名；装了 BioCLIP 后，和你拍过的照片很像的种会加分。程序只读取，不改动这些文件。</p>
+      <details class="hint-more"><summary>用的是异名，或只写了中文名？</summary><p>异名会自动换成现行名。只写中文名的，图库别处或名录里有对应的学名就能认出来。认不出的文件夹，扫描后会在“参考图库”页列出。</p></details>
+      <h3>根目录</h3>
+      <div id="libRoots"></div>
+      <div class="field">
+        <label for="libExclude">排除的文件夹名</label>
+        <div class="ctl"><input type="text" id="libExclude" class="wide" placeholder="未鉴定">
+          <span class="hint">跳过这些名称的文件夹，多个用逗号分隔。“未鉴定”也会跳过“0 未鉴定”。</span></div>
+      </div>
+      <div class="row">
+        <button type="button" id="libSave">保存</button>
+        <button type="button" class="primary" id="libScan">保存并扫描</button>
+        <span class="hint">扫描在后台进行，几千张照片通常一两分钟。</span>
+      </div>
+      <div id="libJob"></div>
+    </div>
+    <div class="step-actions"><button type="button" data-nav="back">上一步</button><span class="spacer"></span>
+      <button type="button" class="primary" data-nav="next">下一步</button></div>
+  </section>
+
+  <!-- 4. Checklist -->
+  <section class="card step" data-step="3" hidden>
+    <h2>④ 导入名录（可选）</h2>
+    <div class="step-body">
+      <p>调查地点已知的物种清单（txt / csv / xlsx）。BioCLIP 会在名录范围内再排一次，名录外的候选标黄。</p>
+      <p class="hint">txt 每行一个：“学名”“学名 中文名”或只写中文名；表格会自动找学名和中文名两列。</p>
+      <div class="field">
+        <label for="clName">名录名称</label>
+        <div class="ctl"><input type="text" id="clName" class="wide" placeholder="留空则用文件名，例如“广东省高等植物名录”"></div>
+      </div>
+      <label class="check" style="margin:4px 0 8px"><input type="checkbox" id="clDefault" checked> 设为默认名录（新建批次时自动选上）</label>
+      <div id="clDrop"></div>
+      <div id="clReport"></div>
+    </div>
+    <div class="step-actions"><button type="button" data-nav="back">上一步</button><span class="spacer"></span>
+      <button type="button" class="primary" data-nav="finish">完成，开始使用</button></div>
+  </section>
+</main>
+
+<script src="/static/app.js"></script>
+<script>
+(() => {
+const { $, $$, esc, api, toast, busy } = PBI;
+PBI.shell("wizard");
+
+const N = 4;
+const S = { step: 0, seen: new Set(), models: null, hw: null, rt: null, cands: [], keys: {}, libRoots: null, libSaved: "", loaded: {} };
+
+// ---- step navigation ----------------------------------------------------------------------
+function go(i) {
+  S.step = Math.max(0, Math.min(N - 1, i));
+  S.seen.add(S.step);
+  PBI.store("wizard.step", String(S.step));
+  $$(".step").forEach(s => { s.hidden = +s.dataset.step !== S.step; });
+  $$("#stepper li").forEach((li, j) => {
+    li.classList.toggle("on", j === S.step);
+    li.classList.toggle("done", j !== S.step && S.seen.has(j));
+  });
+  if (!S.loaded[S.step]) { S.loaded[S.step] = true; LOADERS[S.step](); }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+/** Before a step is left with 下一步 / 完成: what was typed there and not saved is saved. False: that did not work. */
+async function settle(i) {
+  const key = S.keys[i];
+  if (key && key.typed() && !await key.submit()) {
+    toast("这个 key 还没有保存：改好再试，或者点“仍然保存”；不想填就清空输入框", "warn");
+    return false;
+  }
+  if (i === 2 && S.libRoots && libForm() !== S.libSaved) {
+    if (S.libRoots.get().length) return !!(await scanLibrary());
+    if (S.libHad && !await saveLibrary(true)) return false;         // every folder was taken out
+  }
+  return true;
+}
+
+async function finish() {
+  for (const i of [0, 2]) {
+    let ok = false;
+    try { ok = await settle(i); } catch (e) { /* api() has shown it */ }
+    if (!ok) { go(i); return; }
+  }
+  await leave();
+}
+async function leave() {
+  let ok = true;
+  try { await api("PATCH", "/api/settings", { wizard_done: true }); }
+  catch (e) { ok = false; }
+  PBI.store("wizard.step", null);
+  location.href = ok ? "/" : "/?nowizard=1";
+}
+
+document.addEventListener("click", e => {
+  const nav = e.target.closest("[data-nav]");
+  if (nav) {
+    const k = nav.dataset.nav;
+    if (k === "next") busy(nav, async () => { const i = S.step; if (await settle(i) && S.step === i) go(i + 1); });
+    else if (k === "back") go(S.step - 1);
+    else if (k === "finish") busy(nav, finish);
+    return;
+  }
+  const li = e.target.closest("#stepper li[data-go]");
+  if (li) go(+li.dataset.go);
+});
+$("#skipAll").onclick = e => {
+  if (confirm("跳过向导？以后可以在“设置”里填 key，在“本地模型”页安装模型。")) busy(e.currentTarget, leave);
+};
+
+// ---- 1. Pl@ntNet ---------------------------------------------------------------------------
+function loadPlantnet() { S.keys[0] = PBI.keyEditor($("#pnKey"), "plantnet_api_key", { placeholder: "粘贴 Pl@ntNet API key" }); }
+
+// ---- 2. BioCLIP ----------------------------------------------------------------------------
+async function loadModels() {
+  const [hw, md] = await Promise.allSettled([
+    api("GET", "/api/hardware", null, { quiet: true }),
+    api("GET", "/api/models", null, { quiet: true }),
+  ]);
+  S.models = md.status === "fulfilled" ? md.value : null;
+  // /api/models measures free disk at the models folder; /api/hardware is the fallback
+  S.hw = (S.models && S.models.hardware) || (hw.status === "fulfilled" ? hw.value : null);
+  S.rt = S.models ? S.models.runtime : null;
+  if (!S.rt) { try { S.rt = await api("GET", "/api/runtime", null, { quiet: true }); } catch (e) { S.rt = null; } }
+  if (!S.rt || S.rt.state !== "ready") {
+    try { S.cands = await api("GET", "/api/runtime/candidates", null, { quiet: true }); } catch (e) { S.cands = []; }
+  }
+  $("#hw").innerHTML = S.hw ? PBI.hardwareHtml(S.hw)
+    : PBI.errorBox(hw.reason || "", "硬件检测");
+  const rec = (S.hw && S.hw.recommend) || null;
+  const list = (S.models && Array.isArray(S.models.models)) ? S.models.models : [];
+  $("#rec").innerHTML = rec ? PBI.recommendHtml(rec, list)
+    : (S.models && S.models.recommended ? `<div class="notice ok">推荐：<b>${esc(S.models.recommended)}</b></div>` : `<p class="muted small">没有推荐信息。</p>`);
+  renderRuntime();
+  if (!S.models) {
+    $("#mdlChoices").innerHTML = PBI.errorBox(md.reason, "读取模型列表") + `<p class="hint">可以跳过，稍后在 <a href="/models.html">本地模型</a> 页安装。</p>`;
+    $("#mdlInstall").disabled = true;
+    return;
+  }
+  const recId = (rec && rec.model_id !== undefined) ? rec.model_id : S.models.recommended;
+  const levels = (rec && rec.models) || {};
+  const shown = $("input[name=mdl]:checked");                    // chosen on this page already
+  const chosen = shown ? shown.value : S.models.active || recId || "";
+  $("#mdlChoices").innerHTML = list.map(m => {
+    const lv = m.fit || levels[m.id] || {};
+    const loc = m.local || {};
+    const all = loc.pack || (loc.total && loc.found === loc.total);
+    const locHtml = m.state !== "installed" && (loc.pack || loc.found)
+      ? `<br><span class="ok-text">本机已有${loc.pack ? `完整的模型包（${esc(loc.path || "")}）` : ` ${loc.found}/${loc.total} 个文件（${esc((loc.sources || []).join("、"))}）`}，` +
+        (all ? "安装时直接复用，不用下载" : `只需再下载 ${PBI.fmtMB(loc.missing_mb)}`) + `</span>` : "";
+    return `<label class="choice"><input type="radio" name="mdl" value="${esc(m.id)}" ${m.id === chosen ? "checked" : ""}>
+      <span class="t">${esc(m.title || m.id)} ${PBI.modelBadges(m, recId)}
+        ${m.state && m.state !== "not_installed" ? `<span class="badge ${m.state === "installed" ? "ok" : m.state === "partial" ? "warn" : "info"}">${esc(PBI.MODEL_STATE_ZH[m.state] || m.state)}</span>` : ""}</span>
+      <span class="d">${esc(m.summary || "")}${locHtml}<br>
+        下载约 <b>${PBI.fmtMB(m.download_mb)}</b>，安装后占 <b>${PBI.fmtMB(m.disk_mb)}</b> · 建议配置：${esc(PBI.modelReqText(m) || "—")}
+        ${m.n_plants ? ` · 覆盖约 ${PBI.fmtNum(Math.round(m.n_plants / 1000) / 10)} 万种植物` : ""}
+        ${lv.note ? `<br><span class="${lv.level === "not_recommended" ? "err-text" : lv.level === "slow" ? "warn-text" : "ok-text"}">这台电脑：${esc(lv.note)}</span>` : ""}</span>
+    </label>`;
+  }).join("") + `<label class="choice"><input type="radio" name="mdl" value="" ${chosen ? "" : "checked"}>
+      <span class="t">暂不使用本地模型</span><span class="d">仅使用在线识别，以后随时可以在“本地模型”页安装。</span></label>`;
+  syncInstallBtn();
+}
+
+const bestPython = () => (S.rt && S.rt.state === "ready") ? null : (S.cands || []).find(c => c.usable) || null;
+function renderRuntime() {
+  const rt = S.rt;
+  if (!rt) { $("#rtState").innerHTML = ""; return; }
+  const best = bestPython();
+  const txt = { ready: `运行环境已就绪${rt.torch ? `（torch ${esc(rt.torch)}${rt.cuda ? "，GPU 可用" : "，CPU"}）` : ""}`,
+                installing: "运行环境正在安装…", error: `运行环境出错：${esc(rt.error || "")}`,
+                none: best
+                  ? `<span class="ok-text">找到已经装好 torch 和 open_clip 的 Python：</span><br><span class="path">${esc(best.python)}</span>
+                     （torch ${esc(best.torch)}${best.cuda ? "，GPU 版" : "，CPU 版"}）。安装模型时直接用它，不用再下载运行环境。`
+                  : "安装模型时会一起下载运行环境（GPU 版约 3 GB，CPU 版约 0.3 GB）。" }[rt.state] || "";
+  $("#rtState").innerHTML = txt ? `<p class="${rt.state === "error" ? "err-text" : "hint"}">${txt}</p>` : "";
+}
+
+const noRuntime = () => !!S.rt && S.rt.state !== "ready" && S.rt.state !== "installing";
+function selectedModel() { return ($("input[name=mdl]:checked") || {}).value || ""; }
+function syncInstallBtn() {
+  const id = selectedModel();
+  const m = ((S.models && S.models.models) || []).find(x => x.id === id);
+  const b = $("#mdlInstall");
+  b.disabled = !m || m.state === "installing";
+  const loc = (m && m.local) || {};
+  const allLocal = loc.pack || (loc.total && loc.found === loc.total);
+  b.textContent = !m ? "下载并安装" : m.state === "installed" ? (!m.active ? "设为当前模型" : noRuntime() ? "安装运行环境" : "已是当前模型")
+                : allLocal ? "从本机安装" : m.state === "partial" ? "继续下载并安装" : "下载并安装";
+  if (m && m.state === "installed" && m.active && !noRuntime()) b.disabled = true;
+  $("#mdlNote").hidden = !m || (m.state === "installed" && !(m.active && noRuntime()));          // nothing to download
+}
+document.addEventListener("change", e => { if (e.target.name === "mdl") syncInstallBtn(); });
+
+function addJob(jobId, title, after = null) {
+  const box = document.createElement("div");
+  $("#mdlJobs").appendChild(box);
+  PBI.trackJob(box, jobId, { title, doneToast: `${title}完成`, onEnd: async job => {
+    if (after && job.state === "done") await after();
+    PBI.refreshStatus(); loadModels();
+  } });
+}
+
+$("#mdlInstall").onclick = async e => {
+  await busy(e.currentTarget, install);
+  syncInstallBtn();                          // busy() has enabled it again: a second click would install twice
+};
+async function install() {
+  const id = selectedModel();
+  const m = ((S.models && S.models.models) || []).find(x => x.id === id);
+  if (!m) return;
+  const there = m.state === "installed";                 // only the runtime is missing (its download failed, say)
+  if (there && !m.active) {
+    await api("POST", `/api/models/${encodeURIComponent(id)}/activate`, {});
+    toast(`已设为当前模型：${m.title || id}`, "ok");
+    S.loaded[1] = false; loadModels(); PBI.refreshStatus();
+    return;
+  }
+  const rt = S.rt || {};
+  if (rt.state !== "ready" && rt.state !== "installing") {
+    const best = bestPython();
+    let adopted = false;
+    if (best) {
+      toast("正在检查找到的 Python（第一次导入 torch 可能要十几秒）…");
+      try {
+        S.rt = await api("POST", "/api/runtime/use-python", { python_exe: best.python }, { quiet: true });
+        adopted = true; renderRuntime(); PBI.refreshStatus();
+        toast(`运行环境改用已有的 Python（torch ${S.rt.torch || best.torch}）`, "ok");
+      } catch (err) { toast(`找到的 Python 用不了（${err.message}），改为托管安装`, "warn"); }
+    }
+    if (!adopted) {
+      const r = await api("POST", "/api/runtime/install", { variant: "auto" });
+      addJob(r.job_id, "安装 BioCLIP 运行环境");
+      S.rt = { ...rt, state: "installing" }; renderRuntime();
+    }
+  }
+  if (there) return;
+  const r = await api("POST", `/api/models/${encodeURIComponent(id)}/install`, { keep_raw: false });
+  addJob(r.job_id, `安装 ${m.short_title || m.title || id}`,
+         () => api("POST", `/api/models/${encodeURIComponent(id)}/activate`, {}, { quiet: true }).catch(() => {}));
+  // Become the current model as soon as it is installed, even if this page is closed by then.
+  if (!S.models.active) api("PATCH", "/api/settings", { bioclip: { active_model: id } }, { quiet: true }).catch(() => {});
+  m.state = "installing";
+  toast("已开始在后台下载，可以继续下一步", "ok");
+}
+
+// ---- 3. Library ----------------------------------------------------------------------------
+const libExclude = () => $("#libExclude").value.split(/[,，;；\n]/).map(s => s.trim()).filter(Boolean);
+const libForm = () => JSON.stringify([S.libRoots.get(), libExclude()]);
+async function loadLibrary() {
+  let lib = { roots: [], exclude: ["未鉴定"] };
+  try { lib = await api("GET", "/api/library", null, { quiet: true }); }
+  catch (e) { $("#libJob").innerHTML = PBI.errorBox(e, "读取图库设置"); }
+  S.libRoots = PBI.pathList($("#libRoots"), lib.roots || [], { pickTitle: "选择参考图库根目录" });
+  $("#libExclude").value = (lib.exclude && lib.exclude.length ? lib.exclude : ["未鉴定"]).join(", ");
+  S.libSaved = libForm(); S.libHad = (lib.roots || []).length > 0;
+}
+async function saveLibrary(empty = false) {
+  const roots = S.libRoots ? S.libRoots.get() : [];
+  if (!roots.length && !empty) { toast("请先添加至少一个根目录", "warn"); return null; }
+  const res = await api("PUT", "/api/library", { roots, exclude: libExclude() });       // a stored archive_root stays
+  S.libRoots.set(res.roots || roots); S.libSaved = libForm(); S.libHad = roots.length > 0;
+  toast("已保存图库设置", "ok");
+  return res;
+}
+$("#libSave").onclick = e => busy(e.currentTarget, () => saveLibrary());
+$("#libScan").onclick = e => busy(e.currentTarget, scanLibrary);
+async function scanLibrary() {
+  if (!(await saveLibrary())) return false;
+  const r = await api("POST", "/api/library/scan", {});
+  PBI.trackJob($("#libJob"), r.job_id, { title: "扫描参考图库",
+    doneToast: j => { const x = j.result || {}; return `扫描完成：${PBI.fmtNum(x.photos ?? x.n_files)} 张照片，${PBI.fmtNum(x.species)} 个物种`; } });
+  return true;
+}
+
+// ---- 4. Checklist --------------------------------------------------------------------------
+async function loadChecklist() {
+  try {
+    const list = await api("GET", "/api/checklists", null, { quiet: true });
+    if (Array.isArray(list) && list.some(c => c.is_default)) $("#clDefault").checked = false;
+  } catch (e) { /* the upload will report the error */ }
+  PBI.dropZone($("#clDrop"), { accept: ".txt,.csv,.tsv,.xlsx", label: "把名录文件拖到这里，或", onFile: uploadChecklist });
+}
+async function uploadChecklist(file) {
+  $("#clReport").innerHTML = `<p class="muted small">正在解析 ${esc(file.name)}（逐条查 WCVP，可能要几秒）…</p>`;
+  let r;
+  try { r = await PBI.upload("/api/checklists", file, { "X-Name": $("#clName").value.trim() }); }
+  catch (e) { $("#clReport").innerHTML = PBI.errorBox(e, "导入名录"); return; }
+  $("#clReport").innerHTML = `<div class="notice ok">已导入“${esc(r.name || file.name)}”。</div>` + PBI.checklistReportHtml(r);
+  if ($("#clDefault").checked && r.id) {
+    try { await api("PATCH", `/api/checklists/${encodeURIComponent(r.id)}`, { default: true }); toast("已设为默认名录", "ok"); }
+    catch (e) { /* toasted */ }
+  }
+}
+
+const LOADERS = [loadPlantnet, loadModels, loadLibrary, loadChecklist];
+const saved = parseInt(PBI.store("wizard.step") || "0", 10);
+go(Number.isFinite(saved) ? saved : 0);
+})();
+</script>
+</body>
+</html>

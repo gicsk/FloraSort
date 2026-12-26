@@ -1,0 +1,850 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>批次 · FloraSort</title>
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  #folder { flex: 1; min-width: 240px; }
+  .pv-stats { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 10px 0 4px; }
+  .pv-stats .stat b { font-size: 18px; }
+  .run-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .item .meta a { color: var(--muted); }
+  .opt-note { margin-left: 4px; }
+  #newCard.only [data-ask], #newCard:not(.only) [data-only] { display: none; }      /* what only concerns identifying, only grouping */
+  details.menu { position: relative; }
+  details.menu summary { list-style: none; border: 1px solid var(--line); background: var(--card); border-radius: 7px; padding: 5px 11px; cursor: pointer; }
+  details.menu summary::-webkit-details-marker { display: none; }
+  details.menu summary:hover { background: var(--chip); }
+  details.menu div { position: absolute; left: 0; top: calc(100% + 4px); z-index: 6; display: grid; min-width: 210px; padding: 4px; background: var(--card);
+                     border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 8px 26px rgba(0,0,0,.18); }
+  details.menu div button { border-color: transparent; background: transparent; text-align: left; }
+  details.menu div button:hover { background: var(--chip); }
+  details.menu small { display: block; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="page-head">
+    <h1>批次</h1>
+    <span class="lead">一个照片文件夹对应一个批次，可以边识别边审核。</span>
+    <span class="spacer"></span>
+    <button id="importBtn" type="button" title="照片文件夹里有从其他电脑导出的批次记录时，直接读取，不用重新识别">导入批次</button>
+    <button class="primary" id="newBtn" type="button">＋ 新建批次</button>
+  </div>
+
+  <div id="sourceHint"></div>
+
+  <section class="card" id="newCard" hidden>
+    <div class="card-head"><h2 id="newTitle">新建批次</h2><span class="spacer"></span>
+      <button class="ghost" id="newClose" type="button">收起</button></div>
+    <div class="field">
+      <label for="folder">照片文件夹</label>
+      <div class="ctl">
+        <div class="row">
+          <input type="text" id="folder" placeholder="粘贴文件夹路径（可带引号），或点“选择文件夹”" autocomplete="off" spellcheck="false">
+          <button id="pick" type="button">选择文件夹…</button>
+          <button id="previewBtn" type="button">预检</button>
+        </div>
+        <span class="hint">只读取文件夹根目录下的照片（jpg / png / heic）。同一文件夹再次处理时只追加新照片。</span>
+      </div>
+    </div>
+    <div id="preview"></div>
+
+    <div id="opts" hidden>
+      <hr class="sep">
+      <div class="field">
+        <span class="label">方式</span>
+        <div class="ctl">
+          <div class="seg" id="mode">
+            <label><input type="radio" name="mode" value="identify">分组并识别</label>
+            <label><input type="radio" name="mode" value="group">仅分组</label>
+          </div>
+          <span class="hint" data-only>不调用识别服务、不消耗额度。自动分组后，在审核页手动输入中文名或学名并归入物种文件夹。</span>
+        </div>
+      </div>
+      <div class="field">
+        <label for="checklist">名录</label>
+        <div class="ctl">
+          <div class="row"><select id="checklist"></select><a class="small" href="/checklists.html">管理名录</a>
+            <a class="small" href="/checklists.html#inat">没有名录？按地点从 iNaturalist 生成</a></div>
+          <span class="hint" data-ask>BioCLIP 会在名录范围内再排一次，名录外的候选标黄。</span>
+          <span class="hint" data-only>输入名称时，名录内的物种会优先提示。</span>
+        </div>
+      </div>
+      <div class="field" data-ask>
+        <span class="label">Pl@ntNet 范围</span>
+        <div class="ctl">
+          <div class="seg" id="project">
+            <label><input type="radio" name="project" value="k-china">中国（k-china）</label>
+            <label><input type="radio" name="project" value="all">全球（all）</label>
+            <label><input type="radio" name="project" value="none">不用 Pl@ntNet</label>
+          </div>
+          <span class="hint">野外调查选“中国”更准；外来栽培、园林植物可选“全球”。</span>
+          <span class="hint" id="projectHint">每组用 1 次额度；上传前会去掉 GPS 等 EXIF 信息。</span>
+        </div>
+      </div>
+      <div class="field">
+        <span class="label">BioCLIP（本地）</span>
+        <div class="ctl">
+          <label class="check"><input type="checkbox" id="useBioclip"> <span data-ask>使用本地模型参与打分和分组</span><span data-only>使用本地模型分组，比仅按颜色和拍摄时间更准确</span></label>
+          <span class="hint" id="bioclipInfo"></span>
+        </div>
+      </div>
+      <div class="field" data-ask>
+        <span class="label">百度植物识别</span>
+        <div class="ctl">
+          <label class="check"><input type="checkbox" id="useBaidu"> 每组都查</label>
+          <span class="hint" id="baiduHint"></span>
+        </div>
+      </div>
+      <div class="field" data-ask>
+        <span class="label">Bot.CLIP <span class="badge warn">实验性</span></span>
+        <div class="ctl">
+          <div class="seg" id="botclip">
+            <label><input type="radio" name="botclip" value="off">关闭</label>
+            <label><input type="radio" name="botclip" value="fallback">替补（推荐）</label>
+            <label><input type="radio" name="botclip" value="uncertain">只查中、低置信组</label>
+            <label><input type="radio" name="botclip" value="all">全部组</label>
+          </div>
+          <span class="hint" id="botclipHint"></span>
+          <span class="small warn-text" id="onlyBot" hidden></span>
+        </div>
+      </div>
+      <div class="field" data-ask>
+        <span class="label">LLM 复核 <span class="badge warn">实验性</span></span>
+        <div class="ctl">
+          <div class="seg" id="llm">
+            <label><input type="radio" name="llm" value="off">关闭</label>
+            <label><input type="radio" name="llm" value="uncertain">只复核中、低置信组</label>
+            <label><input type="radio" name="llm" value="all">全部组</label>
+          </div>
+          <span class="hint" id="llmHint"></span>
+        </div>
+      </div>
+      <div class="field" data-ask>
+        <label for="layer">学习层</label>
+        <div class="ctl">
+          <select id="layer"></select>
+          <span class="hint">用自己已鉴定的照片训练，在“参考图库”页生成或导入。</span>
+        </div>
+      </div>
+      <details class="adv" id="adv">
+        <summary>高级：分组参数</summary>
+        <p class="hint" id="regroupNote" hidden>只用于新加的照片，已有的组不会重新划分。要整批重新分组，请删除批次记录后新建（未移动的选择要重做，已移动的照片不能再从这里撤销）。</p>
+        <div class="field">
+          <label for="level">分组松紧</label>
+          <div class="ctl"><select id="level"><option value="loose">宽松：少拆组</option><option value="normal">标准（推荐）</option><option value="strict">严格：少混组</option></select>
+            <span class="hint">按画面相似度、间隔时间和中间插拍的株数判断是否同一株。</span>
+            <details class="hint-more"><summary>怎么选？</summary>
+              <ul>
+                <li><b>标准</b>：在 4 次野外拍摄的 1,404 张照片（332 株）上核对过，同一株被多拆出来的组有 44 个，混进别的植物的照片有 16 张。</li>
+                <li><b>宽松</b>：多拆的组减到 19 个，但混错的照片增加到 37 张。适合一株拍很多张、换种不频繁的时候。</li>
+                <li><b>严格</b>：混错的照片减到 11 张，但多拆的组增加到 76 个<span data-ask>，Pl@ntNet 额度也用得多一些</span>。适合近缘种挨着拍的时候。</li>
+              </ul>
+              <p>以上是用 BioCLIP 2.5 的结果。没有本地模型时按颜色和拍摄时间分组，拆错和混错都会更多。
+                用 BioCLIP（2024）时还是旧的分组办法（只和上一张比，最长 60 秒，最多 6 张），松紧不起作用。
+                万一混进了别的植物，可以在审核页把那张照片移出，再归入其他组<span data-ask>或重新识别</span>。</p>
+            </details></div>
+        </div>
+        <div class="field">
+          <label for="gap_s">最长间隔（秒）</label>
+          <div class="ctl"><input type="number" id="gap_s" min="0" step="1"><span class="hint">离这一组最后一张超过这个时间，就算作另一株（默认 300）。</span></div>
+        </div>
+        <div class="field">
+          <label for="max_n">每组最多张数</label>
+          <div class="ctl"><input type="number" id="max_n" min="1" max="100" step="1">
+            <span class="hint">默认 30。<span data-ask>超过 5 张时，均匀挑 5 张发给 Pl@ntNet。</span></span></div>
+        </div>
+      </details>
+      <div class="field" id="refreshField" data-ask hidden>
+        <span class="label">重新识别</span>
+        <div class="ctl"><label class="check"><input type="checkbox" id="refresh"> 重新识别还没移动的组（没有缓存的会再用额度；开了 LLM 复核时可能再次计费）</label></div>
+      </div>
+      <div class="row end" style="margin-top:10px">
+        <span class="hint" id="startNote"></span>
+        <button id="saveBtn" type="button" title="保存文件夹和选项，之后在列表里点“开始识别”">保存，稍后识别</button>
+        <button class="primary" id="startBtn" type="button">开始识别</button>
+      </div>
+    </div>
+  </section>
+
+  <section id="running"></section>
+
+  <div class="card-head" style="margin-top:6px"><h2>全部批次</h2><span class="spacer"></span>
+    <button class="ghost" id="reload" type="button">刷新</button></div>
+  <div class="items" id="list"><p class="muted">正在加载…</p></div>
+</main>
+
+<script src="/static/app.js"></script>
+<script>
+(() => {
+const { $, $$, esc, api, toast, busy } = PBI;
+PBI.shell("batches");
+
+const MODE_ZH = { fallback: "替补", uncertain: "中、低置信组", all: "全部组" };
+const PROJECT_ZH = { "k-china": "Pl@ntNet：中国", all: "Pl@ntNet：全球", none: "不用 Pl@ntNet" };
+const DEFAULTS = { plantnet: { project: "k-china" }, baidu: { enabled: true, photos_per_group: 2 }, botai: { clip_mode: "fallback" }, llm: { mode: "off" },
+                   grouping: { level: "normal", gap_s: 300, max_n: 30 } };
+const LEVEL_ZH = { loose: "宽松", normal: "标准", strict: "严格" };
+const S = { cfg: DEFAULTS, checklists: [], layers: [], batches: [], preview: null, editing: null,
+            polls: new Map(), redirected: false };
+
+// ---- first run: go to the wizard ----------------------------------------------------------
+PBI.onStatus(st => {
+  if (st.wizard_done === false && !S.redirected && PBI.qs("nowizard") === null) {
+    S.redirected = true; location.href = "/wizard.html";
+    return;
+  }
+  const pnOk = st.plantnet && st.plantnet.configured;
+  const bcOk = st.bioclip && st.bioclip.available, baOk = st.botai && st.botai.configured, bdOk = st.baidu && st.baidu.configured;
+  $("#sourceHint").innerHTML = (!pnOk && !bcOk && !baOk && !bdOk)
+    ? `<div class="notice warn"><b>还没有可用的识别来源。</b>请先在 <a href="/settings.html#keys">设置</a> 里填 Pl@ntNet key，或${st.bioclip && st.bioclip.enabled === false
+      ? `在 <a href="/settings.html#bioclip">设置</a> 里打开 BioCLIP` : `在 <a href="/models.html">本地模型</a> 页安装 BioCLIP`}。如只需分组并手动命名，请在新建批次时选择“仅分组”。</div>` : "";
+});
+
+async function loadSettings() {
+  try { S.cfg = await api("GET", "/api/settings", null, { quiet: true }); } catch (e) { S.cfg = DEFAULTS; }
+}
+async function loadChoices() {
+  const [cl, ly] = await Promise.allSettled([
+    api("GET", "/api/checklists", null, { quiet: true }),
+    api("GET", "/api/layers", null, { quiet: true }),
+  ]);
+  S.checklists = cl.status === "fulfilled" && Array.isArray(cl.value) ? cl.value : [];
+  S.layers = ly.status === "fulfilled" && Array.isArray(ly.value) ? ly.value : [];
+  S.choiceErrors = [cl, ly].filter(r => r.status === "rejected").map(r => r.reason.message);
+}
+
+// ---- batch list ---------------------------------------------------------------------------
+/** Its groups were never identified: the user names them. */
+const onlyGrouped = s => !!s.group_only && !(s.sources || []).length;
+const verbOf = s => s && s.group_only ? "分组" : "识别";
+function countsHtml(b) {
+  const conf = b.conf || {};
+  const w = waitsOf(b);
+  const s = b.settings || {};
+  const g = s.grouping || {}, only = onlyGrouped(s);
+  const parts = b.draft ? [`<span class="badge">${PBI.fmtNum(b.photos ?? 0)} 张照片</span>`]
+                        : [`<span class="badge">${PBI.fmtNum(b.groups ?? 0)} 组</span>`];
+  if (!b.draft) {
+    if (!only) for (const k of ["高", "中", "低"]) parts.push(`<span class="badge conf-${k}">${k} ${conf[k] ?? 0}</span>`);
+    parts.push(`<span class="badge ${b.moved ? "ok" : ""}">已移动 ${b.moved ?? 0}</span>`);
+    if (b.aside) parts.push(`<span class="badge" title="从各组移出的照片，在审核页的“未分组”里处理">未分组 ${b.aside} 张</span>`);
+  }
+  if (w.groups) parts.push(`<span class="badge warn" title="还没查：${esc(pendingText(w.pend))}">待补跑 ${w.groups} 组</span>`);
+  const info = [only ? "仅分组" : "", s.checklist_name ? `名录：${esc(s.checklist_name)}` : "", s.project && !only ? esc(PROJECT_ZH[s.project] || `Pl@ntNet：${s.project}`) : "",
+                s.model_id ? `模型：${esc(PBI.modelName(s.model_id))}` : "", s.botclip_mode && s.botclip_mode !== "off" && !only ? `Bot.CLIP：${esc(MODE_ZH[s.botclip_mode] || s.botclip_mode)}` : "",
+                s.llm_mode && s.llm_mode !== "off" && !only ? `LLM：${esc(MODE_ZH[s.llm_mode] || s.llm_mode)}` : "",
+                b.draft && !s.use_bioclip ? "不用 BioCLIP" : "",
+                b.draft && g.level ? `分组：${esc(LEVEL_ZH[g.level] || g.level)}` : ""]
+    .filter(Boolean).join(" · ");
+  return parts.join("") + (info ? `<span class="muted small">${info}</span>` : "");
+}
+
+const SRC_ZH = { plantnet: "Pl@ntNet", baidu: "百度", botclip: "Bot.CLIP", llm: "LLM 复核" };
+/** What the groups of a batch wait for: {pend: {source: groups}, by: [[sources, groups], ...], groups}. Baidu only
+ *  counts while the batch uses it and its keys are set: its free calls never come back by themselves. */
+function waitsOf(b) {
+  const off = (b.settings || {}).use_baidu === false || ((PBI.status || {}).baidu || {}).configured === false;
+  const by = Object.entries(b.pending_by || {}).map(([k, n]) => [k.split(",").filter(s => !(off && s === "baidu")), n]).filter(([k]) => k.length);
+  const pend = Object.assign({}, b.pending || {});
+  if (off) delete pend.baidu;
+  return { pend, by, groups: by.reduce((sum, [, n]) => sum + n, 0) };
+}
+const pendingText = pend => Object.keys(SRC_ZH).filter(k => pend[k]).map(k => `${SRC_ZH[k]} ${pend[k]} 组`).join("，");
+/** Which sources that groups are waiting for can be asked now ({can, groups: how many groups they concern}),
+ *  and why not the others. */
+function retryState(b) {
+  const st = PBI.status || {}, pn = st.plantnet || {}, ba = st.botai || {}, { pend, by } = waitsOf(b);
+  // groups with a BioCLIP answer are left alone while BioCLIP cannot be used
+  const bio = (b.settings || {}).model_id && (st.bioclip || {}).available === false ? "BioCLIP 不可用" : "";
+  const why = {
+    plantnet: bio || (pn.configured === false ? "没有 Pl@ntNet key" : pn.remaining === 0 ? `Pl@ntNet 额度${pn.reset ? ` ${pn.reset} ` : ""}恢复` : ""),
+    baidu: bio,
+    botclip: bio || (ba.configured === false ? "没有 BotAI key" : ba.clip_exhausted ? "BotAI 已达上限，今天不再重试" : (ba.clip_used_today || 0) >= (ba.clip_limit || 100) ? "Bot.CLIP 额度明天恢复" : ""),
+    llm: (st.llm || {}).available === false ? "LLM 不可用" : "",
+  };
+  const want = Object.keys(SRC_ZH).filter(k => pend[k]), can = b.folder_missing ? [] : want.filter(k => !why[k]);
+  return { can, groups: by.reduce((n, [k, v]) => n + (k.some(s => can.includes(s)) ? v : 0), 0),
+           why: b.folder_missing ? "" : [...new Set(want.map(k => why[k]).filter(Boolean))].join("，") };
+}
+// the buttons depend on what is left of the quotas, which is known a moment after the list (and changes)
+PBI.onStatus(() => {
+  const key = JSON.stringify(S.batches.map(b => b.pending_groups ? [waitsOf(b).groups, retryHtml(b, !!b.job_id)] : 0));
+  if (key !== S.askKey && !$("details.menu[open]")) { S.askKey = key; if (S.batches.length) drawBatches(); }
+});
+function retryHtml(b, running) {
+  const r = retryState(b), w = waitsOf(b), tip = `还没查：${esc(pendingText(w.pend))}`;
+  if (!w.groups) return "";
+  // its free calls never come back by themselves
+  const off = w.pend.baidu && ((PBI.status || {}).baidu || {}).refused ? `<button data-act="nobaidu" ${running ? "disabled" : ""} title="这个批次不再用百度，等它的 ${w.pend.baidu} 组不用补跑">不再等百度</button>` : "";
+  return (r.can.length ? `<button data-act="retry" ${running ? "disabled" : ""} title="${tip}">补跑 ${r.groups} 组</button>`
+    : `<button disabled title="${tip}">补跑 ${w.groups} 组</button>${r.why ? `<span class="muted small" style="align-self:center">${esc(r.why)}</span>` : ""}`) + off;
+}
+
+function batchHtml(b) {
+  const id = b.batch_id, running = !!b.job_id;
+  return `<div class="item${running ? " running" : ""}" data-id="${esc(id)}">
+    <div class="item-head"><b>${esc(b.name || id)}</b>
+      ${running ? `<span class="badge info">${verbOf(b.settings)}中</span>` : b.draft ? `<span class="badge info" title="只保存了选项">未开始</span>` : b.incomplete ? `<span class="badge warn" title="上次没有运行完">未完成</span>` : ""}
+      <span class="spacer"></span><span class="muted small">更新于 ${esc(PBI.fmtTime(b.updated || b.created))}</span></div>
+    <div class="meta"><a href="#" data-act="open" title="在资源管理器中打开">${esc(b.folder || "")}</a>
+      ${b.folder_missing ? `<span class="badge warn" title="外接硬盘没有连接，或者盘符、文件夹名变了">找不到文件夹</span> <button class="sm" data-act="relocate" title="盘符或位置变了时，指定照片文件夹现在的位置">重新指定…</button>` : ""}</div>
+    <div class="counts">${countsHtml(b)}</div>
+    ${b.draft && !running ? `<div class="acts">
+      <button class="primary" data-act="start">开始${verbOf(b.settings)}</button>
+      <button data-act="continue">修改选项</button>
+      <span class="spacer" style="flex:1"></span>
+      <button class="danger" data-act="delete">删除记录</button>
+    </div>` : `<div class="acts">
+      <a class="btn primary" href="/b/${encodeURIComponent(id)}/">${b.decided && b.decided < b.groups ? "继续审核" : "审核"}</a>
+      <button data-act="continue" ${running ? "disabled" : ""}>${b.incomplete ? `继续${b.identify_left ? "识别" : verbOf(b.settings)}` : `追加照片 / ${onlyGrouped(b.settings || {}) ? "识别" : "重新识别"}`}</button>
+      ${b.pending_groups ? retryHtml(b, running) : ""}
+      <details class="menu"><summary>导出 ▾</summary><div>
+        <button data-act="export" data-kind="groups">组表<small>每组的结果和审核决定（CSV）</small></button>
+        <button data-act="export" data-kind="species">物种名录<small>已选定的物种汇总（CSV）</small></button>
+        <button data-act="export" data-kind="batch">批次记录<small>换电脑继续审核用，不含照片</small></button>
+      </div></details>
+      <span class="spacer" style="flex:1"></span>
+      <button class="danger" data-act="delete" ${running ? "disabled" : ""}>删除记录</button>
+    </div>`}
+  </div>`;
+}
+
+async function loadBatches() {
+  const list = $("#list");
+  let batches;
+  try { batches = await api("GET", "/api/batches", null, { quiet: true }); }
+  catch (e) { list.innerHTML = PBI.errorBox(e, "读取批次列表"); return; }
+  S.batches = Array.isArray(batches) ? batches : [];
+  drawBatches();
+  for (const b of S.batches) if (b.job_id) watch(b.batch_id, b.job_id, b.name, verbOf(b.settings));
+}
+function drawBatches() {
+  $("#list").innerHTML = S.batches.length ? S.batches.map(batchHtml).join("")
+    : `<div class="card empty"><b>还没有批次</b>点“新建批次”，选一个照片文件夹开始识别。</div>`;
+}
+
+function optsFromSettings(s) {
+  s = s || {};
+  if (onlyGrouped(s)) s = { checklist_id: s.checklist_id, use_bioclip: s.use_bioclip, grouping: s.grouping, group_only: true,      // how to identify it: as the settings say
+                            botclip_mode: (S.cfg.botai || {}).clip_mode, llm_mode: (S.cfg.llm || {}).mode };
+  // in early test versions a batch stored the numbers of another grouping rule (no level)
+  const g = Object.assign({}, S.cfg.grouping || DEFAULTS.grouping, s.grouping && s.grouping.level ? s.grouping : {});
+  return {
+    checklist_id: s.checklist_id ?? null,
+    project: s.project || (S.cfg.plantnet || {}).project || "k-china",
+    use_bioclip: s.use_bioclip !== undefined ? !!s.use_bioclip : s.model_id === undefined ? true : !!s.model_id,
+    layer_id: s.layer_id ?? null,
+    use_baidu: s.use_baidu !== undefined ? !!s.use_baidu : (S.cfg.baidu || {}).enabled !== false,
+    botclip_mode: s.botclip_mode || "off",
+    llm_mode: s.llm_mode || "off",
+    grouping: { level: g.level, gap_s: +g.gap_s, max_n: +g.max_n },
+    group_only: !!s.group_only, refresh: false, retry: [],
+  };
+}
+
+/** Start a run. null: the folder cannot be written to, and the user does not want to go on. */
+async function startRun(url, body) {
+  try { return await api("POST", url, body, { quiet: true }); }
+  catch (e) {
+    if (e.code !== "FOLDER_READ_ONLY") { toast(e.message, "error"); throw e; }
+    if (!confirm(`${e.message}。\n\n可以识别和审核，但确认后照片移不进物种文件夹。仍然开始？`)) return null;
+    return api("POST", url, { ...body, read_only_ok: true });
+  }
+}
+
+$("#list").addEventListener("click", async e => {
+  const btn = e.target.closest("[data-act]");
+  if (!btn) return;
+  const item = btn.closest(".item");
+  const b = S.batches.find(x => x.batch_id === item.dataset.id);
+  if (!b) return;
+  const act = btn.dataset.act;
+  if (act === "open") { e.preventDefault(); PBI.openPath(b.folder).catch(() => {}); return; }
+  if (act === "continue") { openForm(b); return; }
+  if (act === "start") {                       // a saved batch: run it with its saved options
+    await busy(btn, async () => {
+      const r = await startRun(`/api/batches/${encodeURIComponent(b.batch_id)}/run`, optsFromSettings(b.settings));
+      if (!r) return;
+      toast(`已开始${verbOf(b.settings)}，可以边${verbOf(b.settings)}边审核`);
+      watch(b.batch_id, r.job_id, b.name, verbOf(b.settings));
+      loadBatches();
+    });
+    return;
+  }
+  if (act === "retry") {
+    const src = retryState(b).can;
+    await busy(btn, async () => {
+      const body = Object.assign(optsFromSettings(b.settings), { retry: src });
+      const r = await api("POST", `/api/batches/${encodeURIComponent(b.batch_id)}/run`, body);
+      toast(`已开始补跑：${src.map(k => SRC_ZH[k]).join("、")}`);
+      watch(b.batch_id, r.job_id, b.name);
+      loadBatches();
+    });
+    return;
+  }
+  if (act === "nobaidu") {
+    await busy(btn, async () => {
+      await api("POST", `/api/batches/${encodeURIComponent(b.batch_id)}/no-baidu`);
+      toast("这个批次不再用百度。以后想用，在“追加照片 / 重新识别”里勾选");
+      loadBatches();
+    });
+    return;
+  }
+  if (act === "export") {
+    await busy(btn, async () => {
+      const r = await api("POST", `/api/batches/${encodeURIComponent(b.batch_id)}/export`, { kind: btn.dataset.kind, dest_dir: null });
+      toast((r.fallback ? `照片文件夹无法写入，已导出到数据目录：${r.path}` : `已导出到照片文件夹：${r.path}`) +
+            (btn.dataset.kind === "batch" ? `。在另一台电脑上连接${r.fallback ? "照片文件夹并放入这个文件" : "这个文件夹"}后，点“导入批次”即可继续` : ""),
+            r.fallback ? "warn" : "ok", { action: { label: "打开", fn: () => PBI.openPath(r.path).catch(() => {}) } });
+    });
+    return;
+  }
+  if (act === "relocate") {
+    const p = await PBI.pickFolder("照片文件夹现在的位置", null);
+    if (p) await relocate(b.batch_id, p, btn);
+    return;
+  }
+  if (act === "delete") {
+    if (!confirm(`删除批次记录“${b.name || b.batch_id}”？\n\n照片不受影响，但识别结果和已选的物种会丢失，不能恢复。` +
+                 (b.moved ? `\n已移动的 ${b.moved} 组会留在物种文件夹里，不能再撤销移动。` : ""))) return;
+    await busy(btn, async () => {
+      await api("DELETE", `/api/batches/${encodeURIComponent(b.batch_id)}`);
+      toast("已删除批次记录");
+      loadBatches();
+    });
+  }
+});
+
+document.addEventListener("click", e => $$("details.menu[open]").forEach(d => { if (!d.contains(e.target) || e.target.closest("button")) d.open = false; }));
+
+// ---- a batch from another computer, or whose folder has moved ------------------------------
+async function relocate(id, folder, btn) {
+  await busy(btn, async () => {
+    const r = await api("POST", `/api/batches/${encodeURIComponent(id)}/folder`, { folder });
+    toast(`已改为 ${r.folder}` + (r.missing ? `，其中 ${r.missing} 张照片没有找到` : ""), r.missing ? "warn" : "ok");
+    $("#newCard").hidden = true;
+    loadBatches();
+  });
+}
+async function importBatch(folder, btn, replace = false) {
+  await busy(btn, async () => {
+    let r;
+    try { r = await api("POST", "/api/batches/import", { folder, replace }, { quiet: true }); }
+    catch (e) {
+      if (e.code !== "BATCH_EXISTS") { toast(e.message, "error"); return; }
+      if (confirm("这台电脑上已有这个文件夹的批次。用导入的记录替换？\n\n原来的记录会先备份到数据目录的 exports 文件夹。")) setTimeout(() => importBatch(folder, btn, true), 0);
+      return;
+    }
+    toast(`已导入 ${r.groups} 组` + (r.missing ? `，其中 ${r.missing} 张照片不在记录的位置（导出后可能又移动过）` : "") + (r.unmoved ? `；${r.unmoved} 组在这里还没有移动，已改为待移动` : "") + (r.skipped?.length ? `；较新的 ${r.skipped.join("、")} 读不出来，没有用上` : ""),
+          r.missing || r.skipped?.length ? "warn" : "ok", { action: { label: "去审核", fn: () => { location.href = `/b/${encodeURIComponent(r.batch_id)}/`; } } });
+    $("#newCard").hidden = true;
+    loadBatches();
+  });
+}
+$("#importBtn").onclick = async e => {
+  const p = await PBI.pickFolder("选择照片文件夹（里面要有导出的批次记录文件）", null);
+  if (p) importBatch(p, e.target);
+};
+$("#preview").addEventListener("click", e => {
+  const b = e.target.closest("[data-pv]"); if (!b || !S.preview) return;
+  if (b.dataset.pv === "import") importBatch(S.preview.folder, b);
+  else relocate(S.preview.moved_from.batch_id, S.preview.folder, b);
+});
+
+// ---- running jobs -------------------------------------------------------------------------
+function watch(batchId, jobId, name, verb = "识别") {
+  if (!jobId || S.polls.has(jobId)) return;
+  $$("#running [data-ended]").forEach(x => { if (x.dataset.batch === batchId) x.remove(); });      // the notice of its last run
+  const box = document.createElement("div");
+  box.className = "card"; box.dataset.batch = batchId;
+  box.id = `run-${jobId}`;
+  box.innerHTML = `<div class="card-head"><h2>${verb}：${esc(name || batchId)}</h2><span class="spacer"></span>
+      <a class="btn primary" href="/b/${encodeURIComponent(batchId)}/" title="每 10 组保存一次">边${verb}边审核</a></div>
+    <div class="jobbox"><p class="muted small">正在读取进度…</p></div>`;
+  $("#running").prepend(box);
+  const poll = PBI.pollJob(jobId, job => PBI.renderJob($(".jobbox", box), job));
+  S.polls.set(jobId, poll);
+  poll.then(job => {
+    if (job.state === "done") {
+      const r = job.result || {};
+      const pend = r.pending || {};
+      const waiting = pendingText(pend);
+      toast(`${verb}完成：新增 ${r.groups_added ?? 0} 组` + (r.groups_refreshed ? `，更新 ${r.groups_refreshed} 组` : "") +
+            (waiting ? `；待补跑：${waiting}` : ""), "ok",
+            { action: { label: "去审核", fn: () => { location.href = `/b/${encodeURIComponent(batchId)}/`; } } });
+      if (job.notice) closeButton(box); else setTimeout(() => box.remove(), 4000);
+    } else {
+      toast(job.state === "cancelled" ? `${verb}已取消，已完成的组已保存，可以稍后继续` : `${verb}出错：${(job.error || {}).message || ""}`,
+            job.state === "cancelled" ? "warn" : "error");
+      closeButton(box);
+    }
+    loadBatches();
+  }).catch(err => {
+    PBI.renderJob($(".jobbox", box), null);
+    $(".jobbox", box).innerHTML = PBI.errorBox(err, "读取任务进度");
+  }).finally(() => S.polls.delete(jobId));
+}
+
+function closeButton(box) {
+  box.dataset.ended = "1";
+  const open = $("a.btn", box); if (open) { open.textContent = "审核"; open.title = ""; }
+  const close = document.createElement("button");
+  close.className = "ghost"; close.textContent = "关闭"; close.onclick = () => box.remove();
+  $(".card-head", box).appendChild(close);
+}
+
+// ---- new batch / continue -----------------------------------------------------------------
+function setSeg(name, value) {
+  const r = $(`input[name=${name}][value="${value}"]`) || $(`input[name=${name}]`);
+  if (r) r.checked = true;
+}
+const segValue = name => ($(`input[name=${name}]:checked`) || {}).value;
+
+function fillChecklists(selected) {
+  const sel = $("#checklist");
+  const def = S.checklists.find(c => c.is_default);
+  const want = selected === undefined ? (def ? def.id : (S.cfg.default_checklist || null)) : selected;
+  sel.innerHTML = `<option value="">不使用名录</option>` + S.checklists.map(c =>
+    `<option value="${esc(c.id)}">${esc(c.name)}（${PBI.fmtNum(c.species)} 种）${c.is_default ? " · 默认" : ""}</option>`).join("");
+  sel.value = want && S.checklists.some(c => c.id === want) ? want : "";
+}
+
+function fillLayers(selected) {
+  const sel = $("#layer");
+  sel.innerHTML = `<option value="">不使用（默认）</option>` + S.layers.map(l =>
+    `<option value="${esc(l.id)}" ${l.compatible === false ? "disabled" : ""}>${esc(l.name)}（${esc(PBI.modelName(l.model_id))} · ${PBI.fmtNum(l.n_species)} 种）${l.compatible === false ? " · 与当前模型不匹配" : ""}</option>`).join("");
+  sel.value = selected && S.layers.some(l => l.id === selected && l.compatible !== false) ? selected : "";
+}
+
+/** What the options say, by name. null: greyed, so nobody chose it (raw: whatever it says). */
+function formValues(raw = false) {
+  const of = (id, key) => { const el = $("#" + id); return el.disabled && !raw ? null : el[key]; };
+  const seg = name => !raw && $$(`input[name=${name}]`).some(r => r.disabled) ? null : segValue(name);
+  return { mode: seg("mode"), checklist: of("checklist", "value"), project: seg("project"), useBioclip: of("useBioclip", "checked"), useBaidu: of("useBaidu", "checked"),
+           botclip: seg("botclip"), llm: seg("llm"), layer: of("layer", "value"), level: of("level", "value"), gap_s: of("gap_s", "value"),
+           max_n: of("max_n", "value"), refresh: of("refresh", "checked") };
+}
+
+// ---- the form survives a look at another page ----------------------------------------------
+// Kept in this window until it is closed: the folder and what the user changed. Everything else follows the settings,
+// which may be what the user went away for (a key, another default).
+const KEPT = "florasort.form";
+window.addEventListener("pagehide", () => {
+  if (S.restoring) return;                       // not filled in yet: what is stored still holds
+  try {
+    if ($("#newCard").hidden) { sessionStorage.removeItem(KEPT); return; }
+    const now = formValues(), folder = PBI.stripQuotes($("#folder").value);
+    const changed = Object.fromEntries(Object.entries(now).filter(([k, v]) => S.filled && v !== null && v !== S.filled[k]));
+    sessionStorage.setItem(KEPT, JSON.stringify({ batch: S.editing && S.editing.batch_id, folder, previewed: !!folder && S.asked === folder, changed,
+                                                  adv: $("#adv").open, lists: S.lists || null, y: window.scrollY }));
+  } catch (e) { /* storage may be unavailable */ }
+});
+$("#opts").addEventListener("click", e => {      // gone to make a checklist for this batch
+  if (e.target.closest('a[href^="/checklists.html"]')) S.lists = S.lists || S.checklists.map(c => c.id);
+});
+/** True when a form was left open: it is being opened again. */
+function restoreForm(list) {
+  let was = null;
+  try { was = JSON.parse(sessionStorage.getItem(KEPT)); } catch (e) {}
+  if (!was || typeof was !== "object") return false;
+  S.restoring = true;
+  list.then(() => {
+    const batch = was.batch ? S.batches.find(b => b.batch_id === was.batch && !b.job_id) : null;
+    if (S.turn || (was.batch && !batch)) return;               // another form was opened; the batch was deleted or is running
+    return openForm(batch, was);
+  }).finally(() => { S.restoring = false; });
+  return true;
+}
+function putBack(was) {
+  for (const [k, v] of Object.entries(was.changed || {})) {
+    if (["mode", "project", "botclip", "llm"].includes(k)) setSeg(k, v);
+    else if (typeof v === "boolean") $("#" + k).checked = v;
+    else if ($("#" + k).tagName !== "SELECT" || [...$("#" + k).options].some(o => o.value === v && !o.disabled)) $("#" + k).value = v;       // a list can be gone
+  }
+  $("#adv").open = !!was.adv;
+  const made = was.lists ? S.checklists.filter(c => !was.lists.includes(c.id)) : [];
+  S.lists = made.length ? null : was.lists;
+  if (made.length === 1 && !$("#checklist").value) {
+    $("#checklist").value = made[0].id;
+    toast(`已选上刚建的名录“${made[0].name}”`);
+  }
+}
+
+/** was: what restoreForm() found. */
+async function openForm(batch = null, was = null) {
+  const turn = S.turn = (S.turn || 0) + 1;
+  S.editing = batch;
+  S.preview = S.filled = S.asked = S.lists = null;
+  $("#newCard").hidden = false;
+  const draft = !!(batch && batch.draft);
+  $("#newTitle").textContent = draft ? `修改选项：${batch.name || batch.batch_id}`
+                             : batch ? `追加照片 / ${onlyGrouped(batch.settings || {}) ? "识别" : "重新识别"}：${batch.name || batch.batch_id}` : "新建批次";
+  $("#folder").value = batch ? batch.folder : "";
+  $("#folder").readOnly = !!batch;
+  $("#pick").disabled = !!batch;
+  $("#preview").innerHTML = "";
+  $("#opts").hidden = true;
+  $("#regroupNote").hidden = $("#refreshField").hidden = !batch || draft;
+  $("#refresh").checked = false;
+  await Promise.all([loadSettings(), loadChoices()]);
+  if (turn !== S.turn) return;                   // opened again meanwhile
+  const o = batch ? optsFromSettings(batch.settings) : null;
+  fillChecklists(o ? o.checklist_id : undefined);
+  fillLayers(o ? o.layer_id : null);
+  setSeg("mode", o && o.group_only && !batch.identify_left ? "group" : "identify");
+  setSeg("project", o ? o.project : (S.cfg.plantnet || {}).project || "k-china");
+  $("#useBaidu").checked = o ? o.use_baidu : (S.cfg.baidu || {}).enabled !== false;
+  setSeg("botclip", o ? o.botclip_mode : (S.cfg.botai || {}).clip_mode || "fallback");
+  setSeg("llm", o ? o.llm_mode : (S.cfg.llm || {}).mode || "off");
+  $("#useBioclip").checked = o ? o.use_bioclip : true;
+  const g = o ? o.grouping : (S.cfg.grouping || DEFAULTS.grouping);
+  $("#level").value = g.level || "normal"; $("#gap_s").value = g.gap_s; $("#max_n").value = g.max_n;
+  S.filled = formValues(true);
+  if (was) {
+    if (!batch) $("#folder").value = was.folder || "";
+    putBack(was);
+    S.restoring = false;
+    if (was.previewed) await runPreview();
+    if (turn === S.turn) window.scrollTo(0, was.y || 0);
+    return;
+  }
+  $("#newCard").scrollIntoView({ behavior: "smooth", block: "start" });
+  if (batch) runPreview(); else $("#folder").focus();
+}
+
+$("#newBtn").onclick = () => openForm(null);
+$("#newClose").onclick = () => { $("#newCard").hidden = true; };
+$("#reload").onclick = () => loadBatches();
+$("#folder").addEventListener("change", () => { $("#folder").value = PBI.stripQuotes($("#folder").value); });
+$("#folder").addEventListener("keydown", e => { if (e.key === "Enter") runPreview(); });
+$("#pick").onclick = async () => {
+  const p = await PBI.pickFolder("选择照片文件夹", PBI.stripQuotes($("#folder").value) || null);
+  if (p) { $("#folder").value = p; runPreview(); }
+};
+$("#previewBtn").onclick = () => runPreview();
+
+function previewHtml(p) {
+  const out = [];
+  if (!p.exists) return `<div class="notice bad">文件夹不存在或无法访问：<span class="path">${esc(p.folder)}</span></div>`;
+  const existing = S.editing || S.batches.find(b => b.batch_id === p.batch_id);
+  const stat = (n, label, tip = "") => n ? `<div class="stat"${tip ? ` title="${tip}"` : ""}><b>${PBI.fmtNum(n)}</b><span>${label}</span></div>` : "";
+  out.push(`<div class="pv-stats"><div class="stat"><b>${PBI.fmtNum(p.photos)}</b><span>张照片</span></div>` +
+    stat(p.new_photos, "张待处理") + stat(p.est_groups, "预计组数（按时间粗分）") + stat(p.heic, "HEIC") +
+    stat(p.raw, "同名 RAW", "确认物种时跟着同名照片一起移动") + `</div>`);
+  if (p.date_range && p.date_range.length) out.push(`<div class="hint">拍摄时间：${esc(p.date_range[0])} — ${esc(p.date_range[p.date_range.length - 1])}</div>`);
+  if (p.moved_from) out.push(`<div class="notice info">这个文件夹原来在 ${esc(p.moved_from.folder)}，已有识别结果。
+    <button type="button" class="sm primary" data-pv="relocate">沿用原来的批次</button>${p.record ? `<br>文件夹里还有更新的批次记录（导出于 ${esc(PBI.fmtTime(p.record.exported))}），沿用后可以再点“导入批次”换成它。` : ""}</div>`);
+  else if (p.record) out.push(`<div class="notice info">文件夹里有批次记录：${PBI.fmtNum(p.record.groups)} 组${p.record.moved ? `（已移动 ${PBI.fmtNum(p.record.moved)}）` : ""}，导出于 ${esc(PBI.fmtTime(p.record.exported))}${existing && !existing.draft ? "，比这台电脑上的新" : ""}。
+    <button type="button" class="sm primary" data-pv="import">导入，不重新识别</button></div>`);
+  if (existing && existing.draft) {
+    if (!S.editing) out.push(`<div class="notice info">这个文件夹有一个未开始的批次，继续会用这里的选项代替原来的。</div>`);
+  } else if (existing) {
+    out.push(`<div class="notice info">这个文件夹已有批次记录（${esc(existing.name || existing.batch_id)}）。` +
+      (p.new_photos ? `将只处理 ${PBI.fmtNum(p.new_photos)} 张新照片，追加为新组。` : p.photos ? `没有新照片。要${onlyGrouped(existing.settings || {}) ? "识别" : "重新识别"}已有的组，请选“分组并识别”，再勾选下面的“重新识别”。` : "") + `</div>`);
+  }
+  // which sources there are, and why not, is said at their options below: here only what they have left today
+  const notes = [], pn = p.plantnet || {}, bc = p.botclip || {}, rem = pn.remaining, known = rem !== null && rem !== undefined;
+  if (pn.configured && p.photos && !pn.calls) { if (known) notes.push(`Pl@ntNet 今日剩余 ${PBI.fmtNum(rem)} 次`); }     // no new photos
+  else if (pn.configured && p.photos) notes.push(`Pl@ntNet 约需 <b>${PBI.fmtNum(pn.calls)}</b> 次` + (!known ? "（今日剩余次数要识别一次后才知道）"
+    : pn.calls > rem ? `，<span class="warn-text">今日只剩 ${PBI.fmtNum(rem)} 次，不够的组之后可以补跑</span>` : `，今日剩余 ${PBI.fmtNum(rem)} 次`));
+  const bd = p.baidu || {};
+  if (bd.configured && bd.calls) notes.push(`百度约需 <b>${PBI.fmtNum(bd.calls)}</b> 次` +
+    (((PBI.status || {}).baidu || {}).refused ? `，<span class="warn-text">上次回复次数已用完</span>` : `，这台电脑上已用 ${PBI.fmtNum(((PBI.status || {}).baidu || {}).used || 0)} 次`));
+  if (bc.configured && p.photos) notes.push(((PBI.status || {}).botai || {}).clip_exhausted ? "Bot.CLIP 已达上限，今天不再重试" : `Bot.CLIP 今日剩余 ${PBI.fmtNum(bc.remaining)} 次`);
+  if (notes.length) out.push(`<ul class="small" data-ask style="margin:8px 0;padding-left:20px">${notes.map(n => `<li>${n}</li>`).join("")}</ul>`);
+  for (const [ws, ask] of [[(p.warnings || []).filter(w => w !== p.no_source), ""], [(p.warnings || []).filter(w => w === p.no_source), " data-ask"]])      // which sources there are does not matter for grouping
+    if (ws.length) out.push(`<div class="notice warn"${ask}><ul>${ws.map(w => `<li>${esc(w)}</li>`).join("")}</ul></div>`);
+  return out.join("");
+}
+
+/** The preview (and the options under it) belong to the folder that was previewed: they go as soon
+ * as the field shows another one, so save / start can never act on the wrong folder. */
+function dropPreview() { S.seq = (S.seq || 0) + 1; S.preview = null; $("#opts").hidden = true; $("#preview").innerHTML = ""; }
+const currentPreview = () => S.preview && S.preview.asked === PBI.stripQuotes($("#folder").value) ? S.preview : null;
+$("#folder").addEventListener("input", dropPreview);
+
+async function runPreview() {
+  const folder = PBI.stripQuotes($("#folder").value);
+  $("#folder").value = folder;
+  if (!folder) { toast("请先选择或粘贴照片文件夹", "warn"); return; }
+  dropPreview();
+  S.asked = folder;
+  const seq = S.seq;
+  $("#preview").innerHTML = `<p class="muted small">正在预检…</p>`;
+  await busy($("#previewBtn"), async () => {
+    let p;
+    try { p = await api("POST", "/api/batches/preview", { folder }, { quiet: true }); }
+    catch (e) { if (seq === S.seq) { $("#preview").innerHTML = PBI.errorBox(e, "预检"); $("#opts").hidden = true; } return; }
+    if (!PBI.status) await PBI.refreshStatus();       // the page has just been loaded: without it every key looks missing
+    if (seq !== S.seq) return;                 // the folder was changed meanwhile
+    p.asked = folder;
+    S.preview = p;
+    $("#preview").innerHTML = previewHtml(p);
+    const canRun = p.exists && (p.photos > 0);
+    $("#opts").hidden = !canRun;
+    if (canRun) applyAvailability(p);
+    const old = S.editing || S.batches.find(b => b.batch_id === p.batch_id);
+    $("#saveBtn").hidden = !!(old && !old.draft);        // a batch that has groups can only be continued
+    $("#regroupNote").hidden = $("#refreshField").hidden = !(old && !old.draft);
+    if ($("#refreshField").hidden) $("#refresh").checked = false;
+  });
+}
+
+function applyAvailability(p) {
+  const st = PBI.status || {};
+  const pnOk = !st.plantnet || st.plantnet.configured !== false;
+  $$("input[name=project]").forEach(r => { if (r.value !== "none") r.disabled = !pnOk; });
+  if (!pnOk) setSeg("project", "none");
+  $("#projectHint").innerHTML = pnOk ? "每组用 1 次额度；上传前会去掉 GPS 等 EXIF 信息。"
+    : `还没有设置 Pl@ntNet key（<a href="/settings.html#keys">去设置</a>）。`;
+  const bio = p.bioclip || {};
+  const cb = $("#useBioclip");
+  if (!bio.available) cb.checked = false;
+  else if (cb.disabled) cb.checked = S.editing ? optsFromSettings(S.editing.settings).use_bioclip : true;       // it can be used again
+  cb.disabled = !bio.available;
+  const off = ((S.cfg || {}).bioclip || {}).enabled === false;
+  const bioBase = bio.available ? `当前模型：${esc(PBI.modelName(bio.model_id))}`
+    : `${esc(bio.reason || "没有安装本地模型")}（<a href="${off ? "/settings.html#bioclip" : "/models.html"}">${off ? "去设置" : "本地模型"}</a>）。不用它时，分组只看拍摄时间和颜色，分错的会多一些。`;
+  $("#bioclipInfo").innerHTML = bioBase;
+  if (!bio.available && !off) existingHint().then(t => {
+    if (t && $("#bioclipInfo").innerHTML === bioBase)
+      $("#bioclipInfo").innerHTML = bioBase + `<br><span class="ok-text">${esc(t)}</span>`;
+  });
+  const bdOk = !!(p.baidu || {}).configured, bd = $("#useBaidu");
+  if (!bdOk) bd.checked = false;
+  else if (bd.disabled) bd.checked = optsFromSettings(S.editing ? S.editing.settings : {}).use_baidu;       // the keys were set meanwhile
+  bd.disabled = !bdOk;
+  $("#baiduHint").innerHTML = bdOk ? `每组发 ${esc((S.cfg.baidu || {}).photos_per_group || 2)} 张，每张算 1 次；照片去掉 GPS 等 EXIF 后发给百度。`
+    : `需要百度的 API Key 和 Secret Key（<a href="/settings.html#keys">去设置</a>）。`;
+  const baOk = !st.botai || st.botai.configured !== false;
+  $$("input[name=botclip]").forEach(r => { if (r.value !== "off") r.disabled = !baOk; });
+  if (!baOk) setSeg("botclip", "off");
+  $("#botclipHint").innerHTML = baOk ? `替补：只查${bdOk ? " Pl@ntNet 和百度都没有结果" : "缺 Pl@ntNet 结果"}的中、低置信组。每天 100 次，默认每组用 2 次。照片去掉 GPS 等 EXIF 后发给 BotAI。`
+    : `需要 BotAI key（<a href="/settings.html#keys">去设置</a>）。`;
+  const lm = st.llm || {};
+  $$("input[name=llm]").forEach(r => { if (r.value !== "off") r.disabled = !lm.available; });
+  if (!lm.available) setSeg("llm", "off");
+  $("#llmHint").innerHTML = lm.available
+    ? `用 ${esc(lm.label || "LLM")}（${esc(lm.model || "默认模型")}）复核。低置信组按它的选择排序，中、高置信组只提示异议。${lm.kind === "cli" ? "用订阅配额" : "按用量计费"}，照片会发给这个服务。`
+    : `${esc(lm.reason || "LLM 复核不可用")}（<a href="/settings.html#llm">去设置</a>）。`;
+  syncLayer(); syncOnlyBot(); syncMode();
+  if (S.choiceErrors && S.choiceErrors.length) $("#startNote").textContent = `部分选项读取失败：${S.choiceErrors.join("；")}`;
+  else $("#startNote").textContent = "";
+}
+
+/** "BioCLIP files / a Python with torch are already on this computer" (once per page load). */
+function existingHint() {
+  if (!S.existing) S.existing = (async () => {
+    try {
+      const [md, cands] = await Promise.all([api("GET", "/api/models", null, { quiet: true }),
+                                             api("GET", "/api/runtime/candidates", null, { quiet: true })]);
+      const loc = (md.models || []).filter(m => m.state !== "installed" && m.local && (m.local.found || m.local.pack))
+        .map(m => m.short_title || m.title || m.id);
+      const py = (!md.runtime || md.runtime.state !== "ready") && (cands || []).some(c => c.usable);
+      if (!loc.length && !py) return "";
+      return `检测到这台电脑上已有${loc.length ? ` ${loc.join("、")} 的模型文件` : ""}${loc.length && py ? "和" : ""}` +
+             `${py ? "装好 torch 的 Python" : ""}，在“本地模型”页可以直接使用，不用重新下载。`;
+    } catch (e) { return ""; }
+  })();
+  return S.existing;
+}
+
+function syncLayer() {
+  const on = $("#useBioclip").checked;
+  $("#layer").disabled = !on;
+  if (!on) $("#layer").value = "";
+}
+$("#useBioclip").addEventListener("change", syncLayer);
+/** Bot.CLIP was left as the only source although there are others (when there are none, the preview says it). */
+function syncOnlyBot() {
+  const baidu = !$("#useBaidu").disabled;
+  const others = [...$$("input[name=project]"), $("#useBioclip")].some(x => x.value !== "none" && !x.disabled) || baidu;
+  const used = segValue("project") !== "none" || $("#useBioclip").checked || (baidu && $("#useBaidu").checked);
+  $("#onlyBot").hidden = !others || used || segValue("botclip") === "off";
+  $("#onlyBot").textContent = `现在只用 Bot.CLIP：每天约 ${Math.floor(100 / ((S.cfg.botai || {}).clip_photos_per_group || 2))} 组，结果只有中、低置信。`;
+}
+$("#opts").addEventListener("change", syncOnlyBot);
+/** "仅分组": the options of the sources are out of sight, and keep what they say. */
+function syncMode() {
+  const only = segValue("mode") === "group";
+  $("#newCard").classList.toggle("only", only);
+  $("#startBtn").textContent = only ? "开始分组" : "开始识别";
+  $("#saveBtn").textContent = only ? "保存，稍后分组" : "保存，稍后识别";
+}
+$("#mode").addEventListener("change", syncMode);
+
+/** The options in the form, or null when nothing could be identified with them. */
+function formBody(p) {
+  const num = (id, fallback) => { const v = parseFloat($("#" + id).value); return Number.isFinite(v) ? v : fallback; };
+  const g = S.cfg.grouping || DEFAULTS.grouping;
+  // While the local model is unavailable the box is off by itself. A batch that used it keeps that
+  // setting: its groups then stay as they are instead of losing their BioCLIP answers.
+  // The same for Pl@ntNet, Baidu and Bot.CLIP while their key is missing.
+  const bio = $("#useBioclip"), old = S.editing || S.batches.find(b => b.batch_id === p.batch_id);
+  const was = old && optsFromSettings(old.settings);
+  const choice = (name, key) => was && $$(`input[name=${name}]`).some(r => r.disabled) ? was[key] : segValue(name);
+  const baidu = $("#useBaidu").disabled ? null : $("#useBaidu").checked, only = segValue("mode") === "group";
+  const body = {
+    folder: p.folder || PBI.stripQuotes($("#folder").value),
+    checklist_id: $("#checklist").value || null,
+    project: choice("project", "project") || "k-china",
+    use_bioclip: bio.disabled ? !!(was && was.use_bioclip) : bio.checked,
+    layer_id: (bio.disabled && was ? was.layer_id : $("#layer").value) || null,
+    use_baidu: baidu ?? (was || optsFromSettings({})).use_baidu,
+    botclip_mode: choice("botclip", "botclip_mode") || "off",
+    llm_mode: segValue("llm") || "off",
+    grouping: { level: $("#level").value || g.level, gap_s: num("gap_s", g.gap_s), max_n: Math.round(num("max_n", g.max_n)) },
+    refresh: !only && !$("#refreshField").hidden && $("#refresh").checked,
+    retry: [], group_only: only,
+  };
+  if (!only && segValue("project") === "none" && !bio.checked && !baidu && segValue("botclip") === "off") {
+    toast("请至少开一个识别来源：Pl@ntNet、BioCLIP、百度或 Bot.CLIP。如果都不使用，请在“方式”里选择“仅分组”", "warn"); return null;
+  }
+  return body;
+}
+
+$("#saveBtn").onclick = async () => {
+  const p = currentPreview();
+  if (!p) { runPreview(); return; }
+  const body = formBody(p);
+  if (!body) return;
+  await busy($("#saveBtn"), async () => {
+    await api("POST", "/api/batches", Object.assign(body, { start: false }));
+    toast(`已保存，可以随时在列表里点“开始${verbOf(body)}”`, "ok");
+    $("#newCard").hidden = true;
+    await loadBatches();
+  });
+};
+
+$("#startBtn").onclick = async () => {
+  const p = currentPreview();
+  if (!p) { runPreview(); return; }
+  const body = formBody(p);
+  if (!body) return;
+  const existing = S.editing || S.batches.find(b => b.batch_id === p.batch_id);
+  if (existing && !p.new_photos && !body.refresh && !existing.incomplete) {
+    if (body.group_only) { toast("没有新照片", "warn"); return; }
+    if (onlyGrouped(existing.settings || {})) { toast("没有新照片。要识别已有的组，请勾选“重新识别”", "warn"); return; }
+    if (!confirm("没有新照片，也没有勾选“重新识别”。仍然运行，补全未完成的步骤？")) return;
+  }
+  await busy($("#startBtn"), async () => {
+    const r = await startRun(existing ? `/api/batches/${encodeURIComponent(existing.batch_id)}/run` : "/api/batches", body);
+    if (!r) return;
+    const batchId = r.batch_id || (existing && existing.batch_id) || p.batch_id;
+    toast(`已开始${verbOf(body)}，可以边${verbOf(body)}边审核`);
+    $("#newCard").hidden = true;
+    watch(batchId, r.job_id, existing ? (existing.name || batchId) : (p.folder || "").split(/[\\/]/).pop(), verbOf(body));
+    loadBatches();
+  });
+};
+
+loadSettings();
+if (!restoreForm(loadBatches()) && PBI.qs("new") !== null) openForm(null);
+})();
+</script>
+</body>
+</html>
